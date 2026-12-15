@@ -219,3 +219,10 @@ textarea { resize: vertical; min-height: 80px; }
 .check-list li.done .dot { background: var(--green-600); border-color: var(--green-600); }
 .check-list li.done span.t { color: var(--ink-3); text-decoration: line-through; }
 .reason { display: inline-block; margin: 2px 4px 2px 0; }
+
+/* ---------- account security ---------- */
+.recovery-codes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 16px; }
+.recovery-codes code { font-size: 15px; letter-spacing: 1px; padding: 6px 8px; background: var(--bg, #f4f6f5); border-radius: 6px; text-align: center; }
+.steps { margin: 0; padding-left: 20px; display: grid; gap: 10px; }
+.secret { font-family: ui-monospace, monospace; font-size: 16px; letter-spacing: 1px; margin-top: 6px; padding: 8px 10px; background: var(--bg, #f4f6f5); border-radius: 6px; word-break: break-all; user-select: all; }
+@media print { .side, .topbar, .btn { display: none !important; } }

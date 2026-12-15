@@ -9,7 +9,10 @@ os.environ["ELIMU_SMS_PROVIDER"] = "console"
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.db import Base, engine  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+from app import migrate  # noqa: E402
+from app.db import engine  # noqa: E402
 from app.main import app  # noqa: E402
 
 _seq = itertools.count(1)
@@ -17,8 +20,12 @@ _seq = itertools.count(1)
 
 @pytest.fixture(scope="session", autouse=True)
 def schema():
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    """A fresh schema built by the migrations, exactly as production gets it (row-level security included)."""
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    engine.dispose()
+    migrate.upgrade()
     yield
 
 

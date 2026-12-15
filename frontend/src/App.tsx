@@ -3,6 +3,7 @@ import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom"
 import { api, outbox } from "./api";
 import { ACADEMIC, can, FINANCE, useAuth } from "./auth";
 import { Loading } from "./components/ui";
+import Account from "./pages/Account";
 import Arrears from "./pages/Arrears";
 import Assessment from "./pages/Assessment";
 import Attendance from "./pages/Attendance";
@@ -74,7 +75,8 @@ function Shell() {
   const { online, queued } = useOnline();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
-    if (can(me, ...FINANCE)) api("/finance/unmatched").then((r) => setUnmatched(r.length)).catch(() => undefined);
+    const locked = !!me?.security?.mfa_required && me.security.signed_in_with !== "mfa";
+    if (can(me, ...FINANCE) && !locked) api("/finance/unmatched").then((r) => setUnmatched(r.length)).catch(() => undefined);
   }, [me, loc.pathname]);
   if (!me) return null;
   const groups: [string, NavItem[]][] = [
@@ -83,6 +85,7 @@ function Shell() {
       { to: "/learners", label: "Learners" },
       { to: "/staff", label: "Staff & leave", roles: [...FINANCE, "deputy"] },
       { to: "/me", label: "My HR" },
+      { to: "/account", label: "My account & security" },
     ]],
     ["Money in", [
       { to: "/payments", label: "Payments", roles: FINANCE, badge: unmatched },
@@ -122,6 +125,8 @@ function Shell() {
       { to: "/audit", label: "Audit log", roles: FINANCE },
     ]],
   ];
+  // the school requires two-step sign-in for this role and this session did not use it: only the account page works
+  const locked = !!me.security?.mfa_required && me.security.signed_in_with !== "mfa";
   const others = me.memberships.filter((m) => m.membership_id !== me.active.membership_id);
   return (
     <div className="shell">
@@ -129,7 +134,7 @@ function Shell() {
         <div className="brand"><img src="/icon.svg" alt="" /> ElimuBora</div>
         <nav className="nav">
           {groups.map(([g, items]) => {
-            const visible = items.filter((i) => !i.roles || i.roles.includes(me.active.role));
+            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account"));
             if (!visible.length) return null;
             return (
               <div key={g}>
@@ -176,8 +181,15 @@ function Shell() {
           </div>
         )}
         <main className="content">
+          {locked ? (
+            <Routes>
+              <Route path="/account" element={<Account />} />
+              <Route path="*" element={<Navigate to="/account" />} />
+            </Routes>
+          ) : (
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/account" element={<Account />} />
             <Route path="/learners" element={<Learners />} />
             <Route path="/learners/:id" element={<LearnerDetail />} />
             <Route path="/payments" element={<Payments />} />
@@ -210,6 +222,7 @@ function Shell() {
             <Route path="/group" element={<Group />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
+          )}
         </main>
       </div>
     </div>

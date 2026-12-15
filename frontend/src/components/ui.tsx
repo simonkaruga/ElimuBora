@@ -151,6 +151,21 @@ export function toast(message: string, error = false) {
   toastTimer = window.setTimeout(() => el.remove(), error ? 6000 : 3500);
 }
 
+/** POST work that the server may move to the background (big schools). When it is queued, say so, wait for
+ * the job and return its result, so callers handle both cases the same way. */
+export async function bulk<T = Json>(path: string, body: Json): Promise<T> {
+  const r = await api(path, { body });
+  if (!r?.queued) return r as T;
+  let job = r.job;
+  toast(`${job.label} is running in the background (${job.size} learners). You can keep working.`);
+  for (let wait = 1500; job.status === "queued" || job.status === "running"; wait = Math.min(wait * 1.5, 10000)) {
+    await new Promise((ok) => setTimeout(ok, wait));
+    job = await api(`/jobs/${job.id}`);
+  }
+  if (job.status === "failed") throw new Error(`${job.label} failed: ${job.error || "unknown error"}`);
+  return job.result as T;
+}
+
 /** Wrap an async action: shows errors as a toast, success message optional, and tracks busy state. */
 export function useAction() {
   const [busy, setBusy] = useState(false);

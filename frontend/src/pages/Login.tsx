@@ -1,9 +1,9 @@
 import { FormEvent, useState } from "react";
-import { api, Json } from "../api";
+import { api, ApiError, Json } from "../api";
 import { useAuth } from "../auth";
 import { Alert, Field } from "../components/ui";
 
-type Mode = "staff" | "parent" | "learner" | "signup";
+type Mode = "staff" | "parent" | "learner" | "signup" | "reset";
 
 export default function Login() {
   const { signIn } = useAuth();
@@ -11,6 +11,7 @@ export default function Login() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState<Json | null>(null);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
 
   const wrap = (fn: () => Promise<void>) => async (e: FormEvent) => {
     e.preventDefault();
@@ -26,7 +27,8 @@ export default function Login() {
   };
 
   const finish = async (res: Json) => {
-    if (!(await signIn(res))) setPick(res);
+    if (res.mfa_required) setMfaToken(res.mfa_token);
+    else if (!(await signIn(res))) setPick(res);
   };
 
   return (
@@ -48,6 +50,11 @@ export default function Login() {
         <div className="card card-pad stack">
           {pick ? (
             <PickSchool res={pick} onPicked={signIn} />
+          ) : mfaToken ? (
+            <>
+              {err && <Alert tone="error">{err}</Alert>}
+              <MfaStep token={mfaToken} wrap={wrap} finish={finish} busy={busy} cancel={() => { setMfaToken(null); setErr(null); }} />
+            </>
           ) : (
             <>
               <div className="seg" style={{ alignSelf: "flex-start" }}>
@@ -59,7 +66,8 @@ export default function Login() {
               {err && <Alert tone="error">{err}</Alert>}
               {mode === "parent" && <ParentLogin wrap={wrap} finish={finish} busy={busy} />}
               {mode === "learner" && <LearnerLogin wrap={wrap} finish={finish} busy={busy} />}
-              {mode === "staff" && <StaffLogin wrap={wrap} finish={finish} busy={busy} />}
+              {mode === "staff" && <StaffLogin wrap={wrap} finish={finish} busy={busy} forgot={() => { setErr(null); setMode("reset"); }} />}
+              {mode === "reset" && <ResetPassword wrap={wrap} busy={busy} done={() => setMode("staff")} />}
               {mode === "signup" && <Signup wrap={wrap} finish={finish} busy={busy} />}
               <p className="muted small" style={{ margin: 0, textAlign: "center" }}>ElimuBora staff or sales agent? <a href="/platform">Partner portal</a></p>
             </>
@@ -115,7 +123,7 @@ function LearnerLogin({ wrap, finish, busy }: P) {
   );
 }
 
-function StaffLogin({ wrap, finish, busy }: P) {
+function StaffLogin({ wrap, finish, busy, forgot }: P & { forgot: () => void }) {
   const [identifier, setId] = useState("");
   const [password, setPw] = useState("");
   return (
@@ -124,6 +132,7 @@ function StaffLogin({ wrap, finish, busy }: P) {
       <Field label="Phone or email"><input autoFocus value={identifier} onChange={(e) => setId(e.target.value)} required /></Field>
       <Field label="Password"><input type="password" value={password} onChange={(e) => setPw(e.target.value)} required /></Field>
       <button className="btn primary lg" disabled={busy}>Sign in</button>
+      <button type="button" className="btn ghost" onClick={forgot}>Forgot password?</button>
     </form>
   );
 }
@@ -181,5 +190,80 @@ function PickSchool({ res, onPicked }: { res: Json; onPicked: (r: Json) => Promi
         </button>
       ))}
     </div>
+  );
+}
+
+function MfaStep({ token, wrap, finish, busy, cancel }: Omit<P, "busy"> & { token: string; busy: boolean; cancel: () => void }) {
+  const [code, setCode] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  return (
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/mfa/verify", { body: { mfa_token: token, code } })))}>
+      <h2>Two-step sign-in</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        {recovery ? "Enter one of the recovery codes you saved when you turned on two-step sign-in. Each works once." : "Open your authenticator app and enter the 6-digit code for ElimuBora."}
+      </p>
+      <Field label={recovery ? "Recovery code" : "6-digit code"}>
+        {recovery
+          ? <input key="r" autoFocus autoCapitalize="none" value={code} onChange={(e) => setCode(e.target.value)} required minLength={6} />
+          : <input key="c" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} required style={{ fontSize: 20, letterSpacing: 6 }} />}
+      </Field>
+      <button className="btn primary lg" disabled={busy}>Verify</button>
+      <button type="button" className="btn ghost" onClick={() => { setRecovery(!recovery); setCode(""); }}>{recovery ? "Use the authenticator app" : "Lost your phone? Use a recovery code"}</button>
+      <button type="button" className="btn ghost" onClick={cancel}>Back</button>
+    </form>
+  );
+}
+
+function ResetPassword({ wrap, busy, done }: { wrap: P["wrap"]; busy: boolean; done: () => void }) {
+  const [phone, setPhone] = useState("");
+  const [sent, setSent] = useState<Json | null>(null);
+  const [f, setF] = useState({ code: "", new_password: "", confirm: "", mfa_code: "" });
+  const [ok, setOk] = useState(false);
+  const [needMfa, setNeedMfa] = useState(false);
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  if (ok)
+    return (
+      <div className="stack">
+        <h2>Password changed</h2>
+        <Alert tone="ok">You can now sign in with your new password.</Alert>
+        <button className="btn primary lg" onClick={done}>Back to sign in</button>
+      </div>
+    );
+  if (!sent)
+    return (
+      <form className="form" onSubmit={wrap(async () => setSent(await api("/auth/password/reset/request", { body: { phone } })))}>
+        <h2>Reset your password</h2>
+        <Field label="Your phone number" hint="We send a reset code by SMS if the number has a staff account">
+          <input inputMode="tel" autoFocus placeholder="0712 345 678" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+        </Field>
+        <button className="btn primary lg" disabled={busy}>Send reset code</button>
+        <button type="button" className="btn ghost" onClick={done}>Back to sign in</button>
+      </form>
+    );
+  return (
+    <form className="form" onSubmit={wrap(async () => {
+      if (f.new_password !== f.confirm) throw new Error("The two passwords do not match");
+      try {
+        await api("/auth/password/reset", { body: { phone, code: f.code, new_password: f.new_password, mfa_code: f.mfa_code || null } });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 403) setNeedMfa(true);
+        throw e;
+      }
+      setOk(true);
+    })}>
+      <h2>Choose a new password</h2>
+      <p className="muted" style={{ margin: 0 }}>If {phone} has an account, a code is on its way by SMS.</p>
+      {sent.debug_code && <Alert tone="info">Demo mode: your code is <strong>{sent.debug_code}</strong></Alert>}
+      <Field label="Code from the SMS"><input inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={f.code} onChange={set("code")} required /></Field>
+      <Field label="New password" hint="At least 8 characters, not a common password"><input type="password" autoComplete="new-password" value={f.new_password} onChange={set("new_password")} required minLength={8} /></Field>
+      <Field label="Type it again"><input type="password" autoComplete="new-password" value={f.confirm} onChange={set("confirm")} required /></Field>
+      {needMfa && (
+        <Field label="Code from your authenticator app" hint="Two-step sign-in is on for this account. A recovery code also works.">
+          <input autoCapitalize="none" autoFocus value={f.mfa_code} onChange={set("mfa_code")} required />
+        </Field>
+      )}
+      <button className="btn primary lg" disabled={busy}>Set new password</button>
+      <button type="button" className="btn ghost" onClick={() => setSent(null)}>Use a different number / resend</button>
+    </form>
   );
 }

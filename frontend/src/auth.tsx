@@ -6,6 +6,7 @@ export type Me = {
   active: { membership_id: number; tenant_id: number; school: string; role: string };
   memberships: { membership_id: number; tenant_id: number; school: string; role: string }[];
   school: { id: number; name: string; kind: string; paybill: string | null };
+  security?: { mfa_enabled: boolean; signed_in_with: string | null; mfa_required: boolean };
 };
 
 type Ctx = { me: Me | null; loading: boolean; refresh: () => Promise<void>; signIn: (res: Json) => Promise<boolean>; signOut: () => void };

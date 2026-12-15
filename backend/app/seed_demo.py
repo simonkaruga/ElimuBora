@@ -10,7 +10,8 @@ from datetime import date, timedelta
 
 from sqlalchemy import select
 
-from .db import Base, SessionLocal, engine
+from . import migrate
+from .db import SessionLocal
 from .models import (Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, Mark, Membership, Stream,
                      Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
 from .security import hash_password
@@ -24,7 +25,7 @@ LAST = ["Otieno", "Kamau", "Wanjiku", "Mwangi", "Ochieng", "Kiprop", "Njoroge", 
 
 
 def run() -> None:
-    Base.metadata.create_all(engine)
+    migrate.upgrade()
     db = SessionLocal()
     existing = db.scalar(select(Tenant).where(Tenant.slug == "demo-academy"))
     if existing:

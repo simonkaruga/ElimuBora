@@ -1,12 +1,12 @@
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .db import get_db
-from .models import Membership, Tenant, User
+from .db import get_db, set_tenant
+from .models import Membership, Tenant, User, UserMfa
 from .security import decode_token
 
 bearer = HTTPBearer(auto_error=False)
@@ -15,6 +15,30 @@ ADMIN = ("director", "principal")
 FINANCE = ("director", "principal", "bursar")
 ACADEMIC = ("director", "principal", "deputy", "teacher")
 STAFF = ("director", "principal", "deputy", "bursar", "teacher", "staff")
+MFA_ROLES = ("director", "principal", "bursar")  # who a school can require two-step sign-in for
+
+
+def allowed_roles(amr: str | None) -> tuple[str, ...]:
+    """Which roles a sign-in method may open. An SMS code proves the phone, not the person: parents only.
+    Tokens from before this rule carry no amr and are treated the same way, so staff sign in again once."""
+    if amr in ("pwd", "mfa"):
+        return (*STAFF, "parent")
+    if amr == "pin":
+        return ("learner",)
+    return ("parent",)
+
+
+def mfa_enabled(db: Session, user_id: int) -> bool:
+    return db.scalar(select(UserMfa.id).where(UserMfa.user_id == user_id, UserMfa.enabled_at.is_not(None))) \
+        is not None
+
+
+def check_sign_in(db: Session, user: User, m: Membership, amr: str | None) -> None:
+    """Refuse a membership the sign-in method cannot open. Raises 403."""
+    if m.role not in allowed_roles(amr):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in with your password to use this role")
+    if m.role in STAFF and amr != "mfa" and mfa_enabled(db, user.id):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Two-step sign-in is on for this account; sign in again")
 
 
 @dataclass
@@ -25,6 +49,8 @@ class Ctx:
     user: User
     membership: Membership
     tenant: Tenant
+    amr: str | None = None
+    background: bool = False  # running inside the job worker
 
     @property
     def tenant_id(self) -> int:
@@ -58,12 +84,19 @@ def _user(db: Session, payload: dict) -> User:
     return user
 
 
+def get_payload(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
+    return _payload(creds)
+
+
 def get_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)) -> User:
-    """The signed-in user, before a school is chosen."""
-    return _user(db, _payload(creds))
+    """The signed-in user, before a school is chosen. Platform and half-finished two-step tokens do not count."""
+    payload = _payload(creds)
+    if payload.get("scope") not in (None, "pick"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
+    return _user(db, payload)
 
 
-def get_ctx(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
             db: Session = Depends(get_db)) -> Ctx:
     payload = _payload(creds)
     user = _user(db, payload)
@@ -73,7 +106,16 @@ def get_ctx(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     ).scalar_one_or_none() if mid else None
     if membership is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Choose a school first")
-    return Ctx(db=db, user=user, membership=membership, tenant=membership.tenant)
+    amr = payload.get("amr")
+    check_sign_in(db, user, membership, amr)
+    tenant = membership.tenant
+    if (membership.role in MFA_ROLES and (tenant.settings or {}).get("require_mfa") and amr != "mfa"
+            and not request.url.path.startswith("/api/auth/")):
+        # the school requires two-step sign-in for this role: only the account pages work until it is set up
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your school requires two-step sign-in. "
+                                                       "Set it up under My account first.")
+    set_tenant(db, tenant.id)  # row-level security: from here on this session sees only this school
+    return Ctx(db=db, user=user, membership=membership, tenant=tenant, amr=amr)
 
 
 def require(*roles: str):

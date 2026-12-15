@@ -5,7 +5,10 @@ services:
       POSTGRES_DB: elimubora
       POSTGRES_USER: elimubora
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-elimubora}
-    volumes: [dbdata:/var/lib/postgresql/data]
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-elimubora-app}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./backend/deploy/init-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U elimubora"]
       interval: 5s
@@ -13,14 +16,25 @@ services:
 
   backend:
     build: ./backend
-    environment:
-      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora:${POSTGRES_PASSWORD:-elimubora}@db:5432/elimubora
+    environment: &backend-env
+      # The API connects as a plain role (row-level security applies); migrations run as the owner.
+      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora_app:${APP_DB_PASSWORD:-elimubora-app}@db:5432/elimubora
+      ELIMU_MIGRATE_DATABASE_URL: postgresql+psycopg://elimubora:${POSTGRES_PASSWORD:-elimubora}@db:5432/elimubora
+      ELIMU_DB_APP_ROLE: elimubora_app
       ELIMU_SECRET_KEY: ${ELIMU_SECRET_KEY:-dev-secret-change-me-before-going-live-0000}
       ELIMU_DEBUG: ${ELIMU_DEBUG:-true}
       ELIMU_MPESA_ENV: ${ELIMU_MPESA_ENV:-simulate}
       ELIMU_SMS_PROVIDER: ${ELIMU_SMS_PROVIDER:-console}
     depends_on:
       db: { condition: service_healthy }
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *backend-env
+      ELIMU_AUTO_MIGRATE: "false"
+    depends_on: [backend]
 
   frontend:
     build: ./frontend

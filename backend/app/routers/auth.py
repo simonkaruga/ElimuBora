@@ -8,10 +8,10 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import Ctx, get_ctx, get_user
+from ..deps import MFA_ROLES, STAFF, Ctx, allowed_roles, check_sign_in, get_ctx, get_payload, get_user, mfa_enabled
 from ..models import Guardian, Membership, OtpCode, Tenant, User
 from ..security import hash_otp, hash_password, make_token, new_otp, verify_password
-from ..services import defaults, messaging
+from ..services import defaults, messaging, throttle
 from ..util import audit, normalize_phone, now
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -26,17 +26,32 @@ def _membership_out(m: Membership) -> dict:
     return {"membership_id": m.id, "tenant_id": m.tenant_id, "school": m.tenant.name, "role": m.role}
 
 
-def _session(user: User, memberships: list[Membership]) -> dict:
-    """One school: sign straight in. Several: return the list so the user picks one."""
+def _session(user: User, memberships: list[Membership], amr: str) -> dict:
+    """One school: sign straight in. Several: return the list so the user picks one.
+    Only memberships this sign-in method may open are offered (an SMS code opens parent roles only)."""
+    memberships = [m for m in memberships if m.role in allowed_roles(amr)]
+    if not memberships:
+        raise HTTPException(403, "Staff sign in with their password" if amr == "otp"
+                            else "This account is not linked to any school")
     out = {"user": {"id": user.id, "full_name": user.full_name, "phone": user.phone, "email": user.email},
            "memberships": [_membership_out(m) for m in memberships]}
     if len(memberships) == 1:
         m = memberships[0]
-        out["token"] = make_token(user.id, m.id, _lifetime(m.role))
+        out["token"] = make_token(user.id, m.id, _lifetime(m.role), amr=amr)
         out["active"] = _membership_out(m)
     else:  # short-lived token that can only be exchanged at /use/{membership_id}
-        out["pick_token"] = make_token(user.id, None, timedelta(minutes=15))
+        out["pick_token"] = make_token(user.id, None, timedelta(minutes=15), scope="pick", amr=amr)
     return out
+
+
+def _password_session(db: Session, user: User) -> dict:
+    """After a correct password: straight in, or a two-step challenge when the account has it on."""
+    memberships = [m for m in user.memberships if m.is_active]
+    if not memberships:
+        raise HTTPException(403, "This account is not linked to any school")
+    if mfa_enabled(db, user.id) and any(m.role in STAFF for m in memberships):
+        return {"mfa_required": True, "mfa_token": make_token(user.id, None, timedelta(minutes=5), scope="mfa")}
+    return _session(user, memberships, "pwd")
 
 
 class SignupIn(BaseModel):
@@ -106,7 +121,9 @@ def signup(body: SignupIn, db: Session = Depends(get_db)):
     user, m, _tenant = create_school(db, body)
     db.commit()
     db.refresh(m)
-    return _session(user, [m])
+    if mfa_enabled(db, user.id):  # an existing account with two-step sign-in adds a school
+        return _password_session(db, user)
+    return _session(user, [m], "pwd")
 
 
 class LoginIn(BaseModel):
@@ -118,13 +135,14 @@ class LoginIn(BaseModel):
 def login(body: LoginIn, db: Session = Depends(get_db)):
     ident = body.identifier.strip().lower()
     phone = normalize_phone(ident)
+    key = f"login:{phone or ident}"
+    throttle.check(key)
     user = db.scalar(select(User).where(User.phone == phone) if phone else select(User).where(User.email == ident))
     if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
+        throttle.fail(key)
         raise HTTPException(401, "Wrong phone/email or password")
-    memberships = [m for m in user.memberships if m.is_active]
-    if not memberships:
-        raise HTTPException(403, "This account is not linked to any school")
-    return _session(user, memberships)
+    throttle.clear(key)
+    return _password_session(db, user)
 
 
 class OtpRequestIn(BaseModel):
@@ -198,7 +216,7 @@ def otp_verify(body: OtpVerifyIn, db: Session = Depends(get_db)):
     memberships = [m for m in user.memberships if m.is_active]
     if not memberships:
         raise HTTPException(403, "This number is not linked to any school")
-    return _session(user, memberships)
+    return _session(user, memberships, "otp")
 
 
 @router.get("/me")
@@ -206,15 +224,22 @@ def me(ctx: Ctx = Depends(get_ctx)):
     return {"user": {"id": ctx.user.id, "full_name": ctx.user.full_name, "phone": ctx.user.phone,
                      "email": ctx.user.email},
             "active": _membership_out(ctx.membership),
-            "memberships": [_membership_out(m) for m in ctx.user.memberships if m.is_active],
+            "memberships": [_membership_out(m) for m in ctx.user.memberships
+                            if m.is_active and m.role in allowed_roles(ctx.amr)],
+            "security": {"mfa_enabled": mfa_enabled(ctx.db, ctx.user.id), "signed_in_with": ctx.amr,
+                         "mfa_required": ctx.role in MFA_ROLES and bool((ctx.tenant.settings or {}).get("require_mfa"))},
             "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
                        "paybill": ctx.tenant.mpesa_shortcode}}
 
 
 @router.post("/use/{membership_id}")
-def use_membership(membership_id: int, user: User = Depends(get_user)):
-    """Pick a school after login, or switch school/role later, without signing in again."""
+def use_membership(membership_id: int, user: User = Depends(get_user), payload: dict = Depends(get_payload),
+                   db: Session = Depends(get_db)):
+    """Pick a school after login, or switch school/role later, without signing in again. The new token keeps
+    the original sign-in method, so a parent's SMS session cannot switch into a staff role."""
     m = next((m for m in user.memberships if m.id == membership_id and m.is_active), None)
     if m is None:
         raise HTTPException(404, "Membership not found")
-    return {"token": make_token(user.id, m.id, _lifetime(m.role)), "active": _membership_out(m)}
+    amr = payload.get("amr")
+    check_sign_in(db, user, m, amr)
+    return {"token": make_token(user.id, m.id, _lifetime(m.role), amr=amr), "active": _membership_out(m)}

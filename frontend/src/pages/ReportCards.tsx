@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, Json } from "../api";
 import { can, useAuth } from "../auth";
-import { Alert, Badge, Card, Empty, Field, Loading, Page, useAction, useApi } from "../components/ui";
+import { Alert, Badge, Card, Empty, Field, Loading, Page, useAction, useApi, bulk } from "../components/ui";
 import { kes } from "../format";
 import { useLookups } from "../lookups";
 
@@ -34,7 +34,7 @@ export default function ReportCards() {
       actions={<>
         <select value={gradeId || ""} onChange={(e) => setGradeId(Number(e.target.value))}>{lk.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>
         <select value={examId} onChange={(e) => setExamId(e.target.value)}><option value="">CBE only (no exam)</option>{exams?.map((e: Json) => <option key={e.id} value={e.id}>{e.name}</option>)}</select>
-        {teaching && <button className="btn" disabled={busy} onClick={() => run(() => api("/academics/report-cards/generate", { body: { term_id: term.id, grade_id: gradeId, exam_id: examId ? Number(examId) : null } }), (r: Json) => `${r.generated} report cards generated`).then(reload)}>Generate</button>}
+        {teaching && <button className="btn" disabled={busy} onClick={() => run(() => bulk("/academics/report-cards/generate", { term_id: term.id, grade_id: gradeId, exam_id: examId ? Number(examId) : null }), (r: Json) => `${r.generated} report cards generated`).then(reload)}>Generate</button>}
       </>}>
       {cards && cards.length > 0 && (
         <Alert tone={approved === cards.length ? "ok" : "info"}>

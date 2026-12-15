@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, Json } from "../api";
-import { Alert, Card, Empty, Loading, Page, Status, Tabs, useAction, useApi } from "../components/ui";
+import { Alert, Card, Empty, Loading, Page, Status, Tabs, useAction, useApi, bulk } from "../components/ui";
 import { date, kes, toCents } from "../format";
 import { useLookups } from "../lookups";
 
@@ -81,7 +81,7 @@ function Structures({ termId }: { termId: number }) {
       <Card title="Bill the term">
         <div className="stack">
           <p className="muted" style={{ margin: 0 }}>Creates one invoice per active learner from the structures above, including their optional services and discounts. Safe to run again: learners already billed this term are skipped, so run it after admitting late joiners.</p>
-          <button className="btn primary" style={{ alignSelf: "flex-start" }} disabled={busy || dirty} onClick={() => run(async () => setGenResult(await api("/finance/invoices/generate", { body: { term_id: termId } })))}>Generate invoices</button>
+          <button className="btn primary" style={{ alignSelf: "flex-start" }} disabled={busy || dirty} onClick={() => run(async () => setGenResult(await bulk("/finance/invoices/generate", { term_id: termId })))}>Generate invoices</button>
           {dirty && <span className="muted small">Save your changes first.</span>}
           {genResult && <Alert tone="ok">{genResult.created} invoices created. {genResult.skipped_already_billed} already billed. {genResult.skipped_no_fee_structure > 0 && `${genResult.skipped_no_fee_structure} learners are in grades with no fee structure.`}</Alert>}
         </div>

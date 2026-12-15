@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from ..db import set_tenant
 from ..deps import ADMIN, STAFF, Ctx, get_ctx, require
 from ..models import (AttendanceRecord, Branch, Enrollment, Exam, FeeStructure, Grade, Guardian, Invoice, Learner,
                       LearnerGuardian, Mark, Membership, Payment, QuizAttempt, Stream, Subject, Submission, Term)
@@ -361,11 +362,13 @@ def group_overview(ctx: Ctx = Depends(get_ctx)):
     schools = []
     for m in ctx.db.scalars(select(Membership).where(Membership.user_id == ctx.user.id, Membership.is_active,
                                                      Membership.role == "director")):
+        set_tenant(ctx.db, m.tenant_id)  # row-level security: look at each school the person directs in turn
         s = school_summary(ctx.db, m.tenant_id)
         staff = ctx.db.scalar(select(func.count()).where(Membership.tenant_id == m.tenant_id, Membership.is_active,
                                                          Membership.role.in_(STAFF))) or 0
         schools.append({"tenant_id": m.tenant_id, "membership_id": m.id, "name": m.tenant.name,
                         "county": m.tenant.county, "plan": m.tenant.plan, "staff": int(staff), **s})
+    set_tenant(ctx.db, ctx.tenant_id)
     branches = []
     for b in ctx.db.scalars(select(Branch).where(Branch.tenant_id == ctx.tenant_id).order_by(Branch.name)):
         branches.append({"id": b.id, "name": b.name, **school_summary(ctx.db, ctx.tenant_id, b.id, False)})

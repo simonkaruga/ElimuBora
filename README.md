@@ -16,7 +16,7 @@ docker compose up --build
 docker compose exec backend python -m app.seed_demo   # optional demo school
 ```
 
-Open http://localhost:8088.
+Open http://localhost:8088. Compose runs the API, a `worker` for background jobs, and PostgreSQL. The API connects as `elimubora_app`, a role that cannot bypass row-level security, and runs migrations as the table owner `elimubora`. Set `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` before using it for anything real. The app role is created only when the database volume is first initialised, so an existing volume needs `backend/deploy/init-app-role.sh` run once by hand.
 
 ### Option B: local development
 
@@ -28,7 +28,8 @@ cd backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env                       # optional: defaults work for local dev
 .venv/bin/python -m app.seed_demo          # optional demo school
-.venv/bin/uvicorn app.main:app --reload --port 8000
+.venv/bin/uvicorn app.main:app --reload --port 8000   # applies migrations on start
+.venv/bin/python -m app.worker             # background jobs (or set ELIMU_EMBEDDED_WORKER=true)
 
 cd ../frontend
 npm install
@@ -38,6 +39,19 @@ npm run dev                                # http://localhost:5173, proxies /api
 If port 8000 is taken, run the API elsewhere and point Vite at it: `VITE_API_URL=http://localhost:8100 npm run dev`.
 
 API docs: http://localhost:8000/docs
+
+### Migrations
+
+The schema is managed with Alembic (`backend/migrations`). The API applies pending migrations when it starts (`ELIMU_AUTO_MIGRATE=true`, the default). To run them yourself:
+
+```bash
+cd backend
+.venv/bin/python -m app.migrate            # upgrade to the latest version, then grant the app role
+.venv/bin/python -m app.migrate --check    # exit 1 if migrations are pending
+.venv/bin/alembic revision --autogenerate -m "what changed"   # after editing models.py
+```
+
+A database created by an earlier version (tables made on startup) is recognised and adopted as the baseline, with no data change.
 
 ### Demo logins (after `seed_demo`)
 
@@ -61,7 +75,7 @@ createdb elimubora_test
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-The 53 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money. Phase 4 tests cover learner PIN login and lockout, quiz marking (single, multi, true/false, short answers by value), the time limit with autosave, two simultaneous quiz starts, homework marking and the parent view, the parent assistant in English and Swahili (balance, M-Pesa prompt, choosing between children), WhatsApp webhook verification and signatures, inbound SMS, ask-the-data, early warnings, branches and the group view, subscription invoices, agent attribution and commission, and isolation between schools.
+The 64 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money. Phase 4 tests cover learner PIN login and lockout, quiz marking (single, multi, true/false, short answers by value), the time limit with autosave, two simultaneous quiz starts, homework marking and the parent view, the parent assistant in English and Swahili (balance, M-Pesa prompt, choosing between children), WhatsApp webhook verification and signatures, inbound SMS, ask-the-data, early warnings, branches and the group view, subscription invoices, agent attribution and commission, and isolation between schools. Phase 5 tests check that the migrations match the models, that row-level security hides other schools' rows and refuses cross-school writes, that an SMS code never opens a staff account, two-step sign-in (including code replay and recovery codes), a school requiring it, password reset and change, login throttling, and background jobs (queued, run by the worker, failures recorded). The test database is built from the migrations.
 
 ## What is built
 
@@ -94,6 +108,8 @@ The 53 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callba
 | Onboarding | A checklist on the dashboard for new schools (profile, term, streams, fees, learners, parent phones, staff, paybill, first invoice, first payment) |
 | Plans and partners | Free (KES 0), Core (KES 35) and Complete (KES 60) per learner per term, described as in the master plan's pricing table (the features are not yet switched off by plan). A partner portal at `/platform` for ElimuBora: admins bill every school once a term, record payments, suspend or mark churn, and track paying schools and churn against the Phase 4 gate; agents keep a lead pipeline, sign schools up on their behalf, and earn 10-15% of a school's first-year payments. Schools can also enter an agent code (or open `/login?agent=CODE`) at signup. Schools see their plan and ElimuBora invoices under School setup |
 | Control | Roles (director, principal, deputy, bursar, teacher, staff, parent), per-school scoping on every query, audit log, full data export (ZIP of CSVs), multi-school switching, group view for directors |
+| Account security | Two-step sign-in for staff with any authenticator app (TOTP), 10 single-use recovery codes, codes cannot be replayed; a director can require it for directors, principals and bursars, who are then held on *My account* until they turn it on. Password change, and reset by SMS code, which also needs the authenticator code when two-step sign-in is on, so a SIM swap alone is not enough. Repeated wrong passwords lock that login for 15 minutes. Each session records how it signed in: an SMS code opens parent accounts only, a learner PIN only the learner app |
+| Platform | Alembic migrations; PostgreSQL row-level security on every table with a `tenant_id` as a second wall behind the application's own scoping (each request sets the school for its transaction); a background job queue in PostgreSQL (no Redis needed). Invoicing, fee reminders, bulk SMS and report cards for more than `ELIMU_INLINE_JOB_LIMIT` learners (400) are queued and run by the worker with retries, and the screen shows progress then the result |
 
 ## Not built yet
 
@@ -104,21 +120,20 @@ These are from the master plan and are **not** in this codebase:
 - **Timetable generator**, biometric devices, photo-to-marks.
 - **LLM features:** report comments, payment suggestions, the parent assistant and "ask the data" are rule-based and work with no API key.
 - **Native mobile app:** the frontend is an installable PWA that works offline. A React Native/Expo app with white-label branding is still to do.
-- **Background job queue (Redis):** invoicing, bulk SMS and report cards run inside the request. That is fine for a few hundred learners; move them to a worker before large schools.
-- **PostgreSQL row-level security:** tenant isolation is enforced in the application (every query is scoped and tested). Adding RLS policies is a planned extra layer.
-- **Migrations:** tables are created on startup. Add Alembic before the first production schema change.
-- **Staff MFA** and a password-reset flow.
+- **Phase 5 gaps:** row-level security covers the tables that carry `tenant_id`; their child rows (invoice lines, quiz questions and similar) are reached only through a protected parent, and `memberships`, assistant sessions and agent leads are scoped by the application alone. Sign-in, webhooks, the worker's job claim and the partner portal run before a school is known, so they are not under RLS. There is no QR code on the two-step set-up screen (the key is typed in, or tapped open on the phone); parents and learners have no second factor; there is no "sign out everywhere".
 
 ## Going to production
 
 1. Set `ELIMU_SECRET_KEY` to a long random value and `ELIMU_DEBUG=false`. The API refuses to start on the default key once debug is off.
-2. Serve the API over HTTPS. Set `ELIMU_PUBLIC_BASE_URL` and a random `ELIMU_MPESA_CALLBACK_TOKEN` (Daraja callbacks are unsigned, so the token in the URL is the check).
-3. M-Pesa: set `ELIMU_MPESA_ENV=production` plus the consumer key, secret and passkey; enter the school's paybill under School setup and press *Register callback URLs*. Load the paybill statement daily from Payments › Import statement as a safety net.
-4. SMS: `ELIMU_SMS_PROVIDER=africastalking` with `ELIMU_AT_USERNAME`, `ELIMU_AT_API_KEY` and an approved sender ID. Point the delivery-report URL at `/api/messages/delivery-report` and the USSD callback at `/api/ussd`.
-5. Parent assistant: for WhatsApp set `ELIMU_WHATSAPP_TOKEN`, `ELIMU_WHATSAPP_PHONE_NUMBER_ID`, `ELIMU_WHATSAPP_APP_SECRET` (signatures are then required) and a random `ELIMU_WHATSAPP_VERIFY_TOKEN`, and register `/api/whatsapp/webhook` in Meta. For SMS, point Africa's Talking incoming messages at `/api/sms/inbound?token=` plus a random `ELIMU_INBOUND_SMS_TOKEN`.
-6. Partner portal: create the first ElimuBora admin as a `platform_users` row (role `admin`) for an existing user; set `ELIMU_PLATFORM_PAYBILL` to ElimuBora's own paybill.
-7. KEMIS: the export follows a reasonable column order and the format rules are per-school settings (`settings.kemis`). Check both against the Ministry's current upload template before relying on them.
-8. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
+2. Database: connect the API and worker with a role that is not a superuser and has no BYPASSRLS (`ELIMU_DATABASE_URL`), and run migrations as the owner (`ELIMU_MIGRATE_DATABASE_URL`, with `ELIMU_DB_APP_ROLE` naming the app role so it is granted access to new tables). `/api/health` reports `row_level_security: enforced`; it says `bypassed` and the log warns when the API connects as a superuser. Run one or more `python -m app.worker` processes, or set `ELIMU_AUTO_MIGRATE=false` and run `python -m app.migrate` in your deploy step.
+3. Ask directors, principals and bursars to turn on two-step sign-in, then require it under *My account* › School rule. Staff signed in before this release sign in again once.
+4. Serve the API over HTTPS. Set `ELIMU_PUBLIC_BASE_URL` and a random `ELIMU_MPESA_CALLBACK_TOKEN` (Daraja callbacks are unsigned, so the token in the URL is the check).
+5. M-Pesa: set `ELIMU_MPESA_ENV=production` plus the consumer key, secret and passkey; enter the school's paybill under School setup and press *Register callback URLs*. Load the paybill statement daily from Payments › Import statement as a safety net.
+6. SMS: `ELIMU_SMS_PROVIDER=africastalking` with `ELIMU_AT_USERNAME`, `ELIMU_AT_API_KEY` and an approved sender ID. Point the delivery-report URL at `/api/messages/delivery-report` and the USSD callback at `/api/ussd`.
+7. Parent assistant: for WhatsApp set `ELIMU_WHATSAPP_TOKEN`, `ELIMU_WHATSAPP_PHONE_NUMBER_ID`, `ELIMU_WHATSAPP_APP_SECRET` (signatures are then required) and a random `ELIMU_WHATSAPP_VERIFY_TOKEN`, and register `/api/whatsapp/webhook` in Meta. For SMS, point Africa's Talking incoming messages at `/api/sms/inbound?token=` plus a random `ELIMU_INBOUND_SMS_TOKEN`.
+8. Partner portal: create the first ElimuBora admin as a `platform_users` row (role `admin`) for an existing user; set `ELIMU_PLATFORM_PAYBILL` to ElimuBora's own paybill.
+9. KEMIS: the export follows a reasonable column order and the format rules are per-school settings (`settings.kemis`). Check both against the Ministry's current upload template before relying on them.
+10. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
 
 ## Layout
 
@@ -126,13 +141,20 @@ These are from the master plan and are **not** in this codebase:
 backend/app/
   main.py            app, CORS, routers
   models.py          ~40 tables; every school-owned row has tenant_id; money in integer cents
-  deps.py            auth context, role checks, tenant-scoped lookups
+  deps.py            auth context, role checks, sign-in method rules, tenant-scoped lookups
+  db.py              engine, sessions; sets the school for row-level security per transaction
+  migrate.py         apply migrations (python -m app.migrate), grant the app role
+  worker.py          background job worker (python -m app.worker)
   routers/           auth, setup, learners, finance, mpesa, parent, messages (+USSD),
                      attendance, academics, compliance (KEMIS, capitation, bills), dashboard, export,
                      hr, accounting, ops, lms (+ learner login), assistant (WhatsApp/SMS), insights
-                     (ask, warnings, trends, group, branches, onboarding), platform (plans, agents)
+                     (ask, warnings, trends, group, branches, onboarding), platform (plans, agents),
+                     account (two-step sign-in, passwords), jobs
   services/          ledger, balances (allocation), invoicing, payments, matching, mpesa,
-                     messaging, kemis, academics, importer, defaults, payroll, assistant
+                     messaging, kemis, academics, importer, defaults, payroll, assistant,
+                     jobs (queue), throttle (login lockout)
+backend/migrations/  Alembic: 0001 baseline schema, 0002 phase 5 tables and RLS policies
+backend/deploy/      init-app-role.sh for the Docker database
   seed_demo.py       demo school
 backend/tests/       end-to-end API tests against PostgreSQL
 frontend/src/

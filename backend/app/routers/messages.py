@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import Guardian, Learner, LearnerGuardian, Message, Notice, Tenant
-from ..services import balances, messaging
+from ..services import balances, jobs, messaging
 from ..util import audit, kes, normalize_phone
 
 router = APIRouter(prefix="/api/messages", tags=["messages"])
@@ -39,6 +39,8 @@ def bulk(body: BulkIn, ctx: Ctx = Depends(require(*ADMIN, "deputy", "bursar", "t
     """Message the guardians of a class, a grade or the whole school. Placeholders: {learner} {adm}
     {balance} {school}. Each guardian phone gets one message per learner."""
     learners = _recipients(ctx, body)
+    if not body.dry_run and (queued := jobs.maybe_queue(ctx, "messages.bulk", body, len(learners))):
+        return queued
     bals = balances.balances_for(ctx.db, ctx.tenant_id, [l.id for l in learners]) if "{balance}" in body.body else {}
     count = cost = 0
     preview = None

@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
 from ..models import (AssessmentResult, AssessmentTask, Exam, Grade, GradingScheme, Learner, Mark, ReportCard,
                       RubricLevel, RubricScheme, Subject, SubStrand, Term)
-from ..services import academics, messaging
+from ..services import academics, jobs, messaging
 from ..util import audit
 
 router = APIRouter(prefix="/api/academics", tags=["academics"])
@@ -235,6 +235,9 @@ def generate_report_cards(body: GenerateIn, ctx: Ctx = Depends(require(*ADMIN, "
                               Learner.status == "active")
     if body.stream_id:
         q = q.where(Learner.stream_id == body.stream_id)
+    size = ctx.db.scalar(select(func.count()).select_from(q.subquery()))
+    if queued := jobs.maybe_queue(ctx, "report_cards.generate", body, size):
+        return queued
     n = 0
     for l in ctx.db.scalars(q):
         data = academics.build_report_card(ctx.db, l, term, exam)

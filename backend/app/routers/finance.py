@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from ..deps import FINANCE, STAFF, Ctx, require
 from ..models import (Account, Grade, Invoice, JournalEntry, JournalLine, Learner, Payment, PaymentAllocation,
                       PaymentPlan, PaymentPlanInstalment, Pledge, Term, VoteHead)
-from ..services import balances, invoicing, ledger, matching, messaging, payments
+from ..services import balances, invoicing, jobs, ledger, matching, messaging, payments
 from ..services.importer import _date, _money
 from ..util import audit, kes
 
@@ -43,6 +43,11 @@ def generate_invoices(body: GenerateIn, ctx: Ctx = Depends(require(*FINANCE))):
     ctx.get(Term, body.term_id)
     if body.grade_id:
         ctx.get(Grade, body.grade_id)
+    size = ctx.db.scalar(select(func.count(Learner.id)).where(
+        Learner.tenant_id == ctx.tenant_id, Learner.status == "active",
+        *([Learner.grade_id == body.grade_id] if body.grade_id else [])))
+    if queued := jobs.maybe_queue(ctx, "invoices.generate", body, size):
+        return queued
     result = invoicing.generate_term_invoices(ctx.db, ctx.tenant_id, body.term_id, body.grade_id)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "invoices.generated", "term", body.term_id, **result)
     ctx.db.commit()
@@ -430,6 +435,8 @@ def send_reminders(body: ReminderIn, ctx: Ctx = Depends(require(*FINANCE))):
     rows = _arrears_rows(ctx, body.grade_id, body.min_balance_cents)
     if body.learner_ids:
         rows = [r for r in rows if r["learner_id"] in set(body.learner_ids)]
+    if not body.dry_run and (queued := jobs.maybe_queue(ctx, "reminders.send", body, len(rows))):
+        return queued
     template = body.template or (ctx.tenant.settings or {}).get("reminder_template") or \
         "Dear parent, {school} fee balance for {learner} ({adm}) is {balance}."
     sent = cost = 0

@@ -131,7 +131,7 @@ def learner_login(body: LearnerLoginIn, db: Session = Depends(get_db)):
     m = db.scalar(select(Membership).where(Membership.user_id == acct.user_id, Membership.tenant_id == tenant.id,
                                            Membership.role == "learner"))
     db.commit()
-    return {"token": make_token(acct.user_id, m.id, _lifetime("learner")), "active": _membership_out(m)}
+    return {"token": make_token(acct.user_id, m.id, _lifetime("learner"), amr="pin"), "active": _membership_out(m)}
 
 
 def me_learner(ctx: Ctx) -> Learner:

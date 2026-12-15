@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, Json } from "../api";
-import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Stat, Status, Tabs, useAction, useApi } from "../components/ui";
+import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Stat, Status, Tabs, useAction, useApi, bulk } from "../components/ui";
 import { date, kes, toCents } from "../format";
 import { useLookups } from "../lookups";
 
@@ -80,7 +80,7 @@ function ReminderModal({ grade, min, ids, onClose }: { grade: string; min: numbe
     <Modal title="Send fee reminders" onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
       <button className="btn" disabled={busy} onClick={() => run(async () => setPreview(await api("/finance/reminders", { body: body(true) })))}>Preview cost</button>
-      <button className="btn primary" disabled={busy || !preview} onClick={() => run(() => api("/finance/reminders", { body: body(false) }), (r: Json) => `${r.messages} reminders sent (${kes(r.cost_cents)})`).then((r) => r && onClose())}>Send</button>
+      <button className="btn primary" disabled={busy || !preview} onClick={() => run(() => bulk("/finance/reminders", body(false)), (r: Json) => `${r.messages} reminders sent (${kes(r.cost_cents)})`).then((r) => r && onClose())}>Send</button>
     </>}>
       <div className="stack">
         <Field label="Message" hint="Placeholders: {learner} {adm} {balance} {school} {paybill}"><textarea value={t} onChange={(e) => { setTemplate(e.target.value); setPreview(null); }} /></Field>

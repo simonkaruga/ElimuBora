@@ -11,6 +11,16 @@ class Settings(BaseSettings):
     app_name: str = "ElimuBora"
     # Unix-socket connection to a local Postgres as the current OS user by default.
     database_url: str = "postgresql+psycopg:///elimubora"
+    # Migrations run as the schema owner. Leave unset to use database_url (fine when that role owns the tables).
+    migrate_database_url: str | None = None
+    # When the app connects as a separate role, migrations grant it read/write on every table.
+    db_app_role: str | None = None
+    # Run pending migrations when the API starts. Turn off if you run "python -m app.migrate" in your deploy.
+    auto_migrate: bool = True
+    # Bulk work above this many learners goes to the job queue instead of running inside the request.
+    inline_job_limit: int = 400
+    # Run the job worker as a thread inside the API (one-box installs). Otherwise run "python -m app.worker".
+    embedded_worker: bool = False
     secret_key: str = "dev-secret-change-me-before-going-live-0000"
     # In debug mode OTP codes are returned in the API response so you can log in without an SMS gateway.
     debug: bool = True

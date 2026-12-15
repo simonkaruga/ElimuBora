@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, Json } from "../api";
-import { Alert, Card, Empty, Field, Loading, Page, Stat, Status, Tabs, useAction, useApi } from "../components/ui";
+import { Alert, Card, Empty, Field, Loading, Page, Stat, Status, Tabs, useAction, useApi, bulk } from "../components/ui";
 import { dateTime, kes, label } from "../format";
 import { useLookups } from "../lookups";
 
@@ -44,7 +44,7 @@ function Compose() {
         {preview && <Alert tone="info">{preview.messages} messages, about <strong>{kes(preview.cost_cents)}</strong>. Example: “{preview.preview}”</Alert>}
         <div className="toolbar">
           <button className="btn" disabled={busy || f.body.length < 2} onClick={() => run(async () => setPreview(await api("/messages/bulk", { body: body(true) })))}>Preview cost</button>
-          <button className="btn primary" disabled={busy || !preview} onClick={() => run(() => api("/messages/bulk", { body: body(false) }), (r: Json) => `${r.messages} messages sent`).then((r) => r && setF({ ...f, body: "" }))}>Send</button>
+          <button className="btn primary" disabled={busy || !preview} onClick={() => run(() => bulk("/messages/bulk", body(false)), (r: Json) => `${r.messages} messages sent`).then((r) => r && setF({ ...f, body: "" }))}>Send</button>
         </div>
       </div>
     </Card>
