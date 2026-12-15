@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, cachedGet, Json } from "../api";
-import { useAuth } from "../auth";
+import { has, useAuth } from "../auth";
+import { Files, UploadButton } from "../components/Files";
+import { ClassWeek } from "../components/TimetableGrid";
 import { Alert, Badge, Card, Empty, Status, Tabs, toast } from "../components/ui";
 import { date } from "../format";
 
-type Tab = "homework" | "quizzes" | "notes";
+type Tab = "homework" | "quizzes" | "notes" | "timetable";
 
 export default function LearnerApp() {
   const { me, signOut } = useAuth();
@@ -14,6 +16,9 @@ export default function LearnerApp() {
   const [taking, setTaking] = useState<number | null>(null);
   const load = useCallback(() => cachedGet("/lms/my").then((r) => { setData(r.data); setOffline(r.offline); }).catch(() => setOffline(true)), []);
   useEffect(() => { load(); }, [load]);
+  const [week, setWeek] = useState<Json | null | undefined>(undefined);
+  const hasWeek = has(me, "timetable");
+  useEffect(() => { if (hasWeek) cachedGet("/timetable/my").then((r) => setWeek(r.data.timetable)).catch(() => undefined); }, [hasWeek]);
   const pending = data?.homework.filter((h: Json) => h.status === "pending" || h.status === "overdue").length || 0;
   const open = data?.quizzes.filter((q: Json) => q.can_start || q.in_progress_id).length || 0;
   return (
@@ -35,8 +40,8 @@ export default function LearnerApp() {
                 <div><div className="muted small">Quizzes open</div><div style={{ fontSize: 24, fontWeight: 700 }}>{open}</div></div>
               </div>
             </Card>
-            <Tabs value={tab} onChange={setTab} tabs={[["homework", "Homework"], ["quizzes", "Quizzes"], ["notes", "Notes"]]} />
-            {!data ? <Empty>Loading…</Empty> : tab === "homework" ? <HomeworkList items={data.homework} reload={load} />
+            <Tabs value={tab} onChange={setTab} tabs={([["homework", "Homework"], ["quizzes", "Quizzes"], ["notes", "Notes"]] as [Tab, string][]).concat(hasWeek ? [["timetable", "Timetable"]] : [])} />
+            {tab === "timetable" ? <ClassWeek t={week} /> : !data ? <Empty>Loading…</Empty> : tab === "homework" ? <HomeworkList items={data.homework} reload={load} />
               : tab === "quizzes" ? <QuizList items={data.quizzes} onTake={setTaking} /> : <NotesList items={data.resources} />}
           </>
         )}
@@ -74,14 +79,18 @@ export function HomeworkList({ items, reload, readOnly }: { items: Json[]; reloa
             <span className={`badge ${TONE[h.status] || ""}`}>{h.status}</span>
           </div>
           {h.instructions && <div className="small" style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{h.instructions}</div>}
+          {h.files?.length > 0 && <div style={{ marginTop: 8 }}><Files files={h.files} /></div>}
           {h.status === "marked" && <div style={{ marginTop: 8 }}><strong>{h.score} / {h.max_score}</strong>{h.feedback && <span className="muted"> · {h.feedback}</span>}</div>}
           {h.answer && open !== h.id && <div className="small muted" style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>Your answer: {h.answer}</div>}
+          {open !== h.id && h.my_files?.length > 0 && <div style={{ marginTop: 8 }}><div className="muted small">{readOnly ? "Work handed in" : "Your work"}{!h.submitted_at && " (not handed in yet)"}</div><Files files={h.my_files} /></div>}
           {!readOnly && h.status !== "marked" && (open === h.id ? (
             <div className="stack tight" style={{ marginTop: 10 }}>
-              <textarea autoFocus value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Type your answer" />
-              <div className="row"><button className="btn primary" disabled={busy || !answer.trim()} onClick={() => submit(h)}>Hand in</button><button className="btn ghost" onClick={() => setOpen(null)}>Cancel</button></div>
+              <textarea autoFocus value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Type your answer, or attach a photo or file of your work" />
+              <Files files={h.my_files} onDelete={(f) => api(`/lms/files/${f.id}`, { method: "DELETE" }).then(() => reload?.()).catch((e) => toast(e.message, true))} />
+              <div><UploadButton path={`/lms/my/assignments/${h.id}/files`} label="Attach your work" onDone={() => reload?.()} /></div>
+              <div className="row"><button className="btn primary" disabled={busy || (!answer.trim() && !h.my_files?.length)} onClick={() => submit(h)}>Hand in</button><button className="btn ghost" onClick={() => setOpen(null)}>Cancel</button></div>
             </div>
-          ) : <button className="btn sm" style={{ marginTop: 10 }} onClick={() => { setOpen(h.id); setAnswer(h.answer || ""); }}>{h.answer ? "Change answer" : "Answer online"}</button>)}
+          ) : <button className="btn sm" style={{ marginTop: 10 }} onClick={() => { setOpen(h.id); setAnswer(h.answer || ""); }}>{h.submitted_at ? "Change answer" : h.my_files?.length ? "Finish and hand in" : "Answer online"}</button>)}
         </div>
       ))}
     </div>
@@ -118,6 +127,7 @@ function NotesList({ items }: { items: Json[] }) {
           <div><Status s={r.kind} /> <strong>{r.title}</strong></div>
           <div className="muted small">{r.for} · {date(r.created_at)}</div>
           {r.body && <div style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{r.body}</div>}
+          {r.files?.length > 0 && <div style={{ marginTop: 8 }}><Files files={r.files} /></div>}
           {r.url && <a className="btn sm" style={{ marginTop: 8 }} href={r.url} target="_blank" rel="noreferrer">Open {r.kind === "video" ? "video" : "link"}</a>}
         </div>
       ))}

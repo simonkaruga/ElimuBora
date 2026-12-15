@@ -20,9 +20,11 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -1113,7 +1115,7 @@ class LmsResource(Base):
     grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"), index=True)
     stream_id: Mapped[int | None] = mapped_column(ForeignKey("streams.id", ondelete="CASCADE"))
     subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"))
-    kind: Mapped[str] = mapped_column(String(10), default="note")  # note | link | video
+    kind: Mapped[str] = mapped_column(String(10), default="note")  # note | link | video | file
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str | None] = mapped_column(Text)
     url: Mapped[str | None] = mapped_column(String(500))
@@ -1166,6 +1168,9 @@ class Quiz(Base):
     closes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     max_attempts: Mapped[int] = mapped_column(Integer, default=1)
     show_answers: Mapped[bool] = mapped_column(Boolean, default=True)  # after submitting
+    pick_count: Mapped[int | None] = mapped_column(Integer)  # each attempt gets this many, drawn at random
+    shuffle_questions: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    shuffle_options: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     is_published: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1196,7 +1201,9 @@ class QuizAttempt(Base):
     attempt_no: Mapped[int] = mapped_column(Integer, default=1)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    answers: Mapped[dict] = mapped_column(JSON, default=dict)  # {question_id: [...]}
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)  # {question_id: [...]}, options by original index
+    # this learner's paper: {"q": [question ids in order], "o": {question_id: [original option index, ...]}}
+    paper: Mapped[dict | None] = mapped_column(JSON)
     score: Mapped[float | None] = mapped_column(Float)
     max_score: Mapped[float | None] = mapped_column(Float)
     late: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -1396,3 +1403,119 @@ class AuthThrottle(Base):
     failures: Mapped[int] = mapped_column(Integer, default=0)
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# =========================================================================== Phase 7: files, question bank, timetable
+
+class LmsFile(Base):
+    """A file on homework, on shared notes, or handed in by a learner. Exactly one owner is set. The bytes live in
+    the database so tenant isolation and backups cover them; `data` is only loaded when the file is opened."""
+
+    __tablename__ = "lms_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    assignment_id: Mapped[int | None] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[int | None] = mapped_column(ForeignKey("lms_resources.id", ondelete="CASCADE"), index=True)
+    submission_id: Mapped[int | None] = mapped_column(ForeignKey("submissions.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(100))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankQuestion(Base):
+    """A reusable question. Quizzes copy it, so editing the bank never changes a quiz already set."""
+
+    __tablename__ = "bank_questions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id", ondelete="SET NULL"), index=True)
+    topic: Mapped[str | None] = mapped_column(String(120))
+    difficulty: Mapped[str] = mapped_column(String(10), default="medium")  # easy | medium | hard
+    kind: Mapped[str] = mapped_column(String(10))  # as QuizQuestion
+    prompt: Mapped[str] = mapped_column(Text)
+    options: Mapped[list] = mapped_column(JSON, default=list)
+    answer: Mapped[list] = mapped_column(JSON, default=list)
+    points: Mapped[float] = mapped_column(Float, default=1)
+    explanation: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BellSchedule(Base):
+    """The school day for some levels: periods = [{"name", "start": "08:00", "end": "08:40", "break": false}]."""
+
+    __tablename__ = "bell_schedules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(60))
+    levels: Mapped[str] = mapped_column(String(120))  # comma list; a level is in one schedule at most
+    days: Mapped[int] = mapped_column(Integer, default=5)  # 5 = Mon-Fri, 6 = with Saturday
+    periods: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class Room(Base):
+    """A shared room (lab, computer room, field). A class's own classroom needs no entry."""
+
+    __tablename__ = "rooms"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(60))
+
+
+class TeachingLoad(Base):
+    """What a class takes each week: a subject, how many lessons, who teaches it and any shared room."""
+
+    __tablename__ = "teaching_loads"
+    __table_args__ = (UniqueConstraint("stream_id", "subject_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    stream_id: Mapped[int] = mapped_column(ForeignKey("streams.id", ondelete="CASCADE"), index=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"))
+    lessons: Mapped[int] = mapped_column(Integer)  # per week
+    doubles: Mapped[int] = mapped_column(Integer, default=0)  # how many of them are double lessons (2 each)
+
+
+class TeacherLimit(Base):
+    __tablename__ = "teacher_limits"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    max_per_day: Mapped[int | None] = mapped_column(Integer)
+    unavailable: Mapped[list] = mapped_column(JSON, default=list)  # [{"day": 0, "start": "08:00", "end": "10:00"}]
+
+
+class Timetable(Base):
+    __tablename__ = "timetables"
+    __table_args__ = (Index("uq_timetable_published", "tenant_id", unique=True,
+                            postgresql_where=text("is_published")),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False)
+    bells: Mapped[list] = mapped_column(JSON, default=list)  # the bell schedules as they were when generated
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TimetableLesson(Base):
+    __tablename__ = "timetable_lessons"
+    __table_args__ = (UniqueConstraint("timetable_id", "stream_id", "day", "period",
+                                       deferrable=True, initially="DEFERRED", name="uq_lesson_slot"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    timetable_id: Mapped[int] = mapped_column(ForeignKey("timetables.id", ondelete="CASCADE"), index=True)
+    stream_id: Mapped[int] = mapped_column(ForeignKey("streams.id", ondelete="CASCADE"), index=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"))
+    day: Mapped[int] = mapped_column(Integer)  # 0 = Monday
+    period: Mapped[int] = mapped_column(Integer)  # index into the class's bell schedule
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)  # kept where it is when regenerating

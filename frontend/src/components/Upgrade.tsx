@@ -9,6 +9,7 @@ const FEATURES: Record<string, { name: string; plan: string }> = {
   exam_analysis: { name: "Exam analysis", plan: "Core" },
   insights: { name: "Ask the data, early warnings and trends", plan: "Core" },
   learning: { name: "Homework and quizzes", plan: "Core" },
+  timetable: { name: "Timetables", plan: "Core" },
   assistant: { name: "The parent assistant", plan: "Core" },
   accounting: { name: "Accounting, expenses and bank reconciliation", plan: "Complete" },
   hr: { name: "Staff records, leave and payroll", plan: "Complete" },

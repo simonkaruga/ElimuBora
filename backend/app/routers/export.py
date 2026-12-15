@@ -1,6 +1,8 @@
 """Full data export: the school can take everything and leave at any time."""
 import csv
 import io
+import re
+import tempfile
 import zipfile
 from datetime import date
 
@@ -9,8 +11,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from ..deps import ADMIN, Ctx, require
-from ..models import (AssessmentResult, AttendanceRecord, Guardian, Invoice, InvoiceLine, Learner, LearnerGuardian,
-                      Mark, Payment, PaymentAllocation)
+from ..models import (AssessmentResult, Assignment, AttendanceRecord, BankQuestion, Guardian, Invoice, InvoiceLine,
+                      Learner, LearnerGuardian, LmsFile, Mark, Payment, PaymentAllocation, Room, Stream, Subject,
+                      Submission, TeachingLoad, TimetableLesson)
 from ..util import audit
 
 router = APIRouter(prefix="/api/export", tags=["export"])
@@ -18,15 +21,18 @@ router = APIRouter(prefix="/api/export", tags=["export"])
 TABLES = [("learners", Learner), ("guardians", Guardian), ("learner_guardians", LearnerGuardian),
           ("invoices", Invoice), ("invoice_lines", InvoiceLine), ("payments", Payment),
           ("payment_allocations", PaymentAllocation), ("attendance", AttendanceRecord), ("marks", Mark),
-          ("assessment_results", AssessmentResult)]
+          ("assessment_results", AssessmentResult), ("streams", Stream), ("subjects", Subject),
+          ("homework", Assignment), ("homework_submissions", Submission), ("question_bank", BankQuestion),
+          ("homework_files", LmsFile), ("rooms", Room), ("teaching_loads", TeachingLoad),
+          ("timetable_lessons", TimetableLesson)]
 
 
 @router.get("/all.zip")
 def export_all(ctx: Ctx = Depends(require(*ADMIN))):
-    buf = io.BytesIO()
+    buf = tempfile.SpooledTemporaryFile(max_size=20 * 1024 * 1024)  # on disk when big: homework files add up
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, model in TABLES:
-            cols = [c.name for c in model.__table__.columns if c.name != "raw_payload"]
+            cols = [c.name for c in model.__table__.columns if c.name not in ("raw_payload", "data")]
             out = io.StringIO()
             w = csv.writer(out)
             w.writerow(cols)
@@ -34,6 +40,10 @@ def export_all(ctx: Ctx = Depends(require(*ADMIN))):
                 w.writerow([getattr(row, model.__mapper__.get_property_by_column(model.__table__.c[c]).key)
                             for c in cols])
             z.writestr(f"{name}.csv", out.getvalue())
+        for fid, name in ctx.db.execute(select(LmsFile.id, LmsFile.filename)
+                                        .where(LmsFile.tenant_id == ctx.tenant_id).order_by(LmsFile.id)).all():
+            data = ctx.db.scalar(select(LmsFile.data).where(LmsFile.id == fid))  # one at a time
+            z.writestr(f"homework_files/{fid}-{re.sub(r'[^A-Za-z0-9._ -]', '_', name)}", data, zipfile.ZIP_STORED)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "data.exported", "tenant", ctx.tenant_id)
     ctx.db.commit()
     buf.seek(0)

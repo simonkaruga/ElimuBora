@@ -65,13 +65,15 @@ export function Status({ s }: { s: string }) {
 }
 
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // with one dialog over another (a photo over the marking sheet), Escape closes only the top one
+    const h = (e: KeyboardEvent) => e.key === "Escape" && [...document.querySelectorAll(".overlay")].pop() === ref.current && onClose();
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [onClose]);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={ref} className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
@@ -158,7 +160,7 @@ export async function bulk<T = Json>(path: string, body: Json): Promise<T> {
   const r = await api(path, { body });
   if (!r?.queued) return r as T;
   let job = r.job;
-  toast(`${job.label} is running in the background (${job.size} learners). You can keep working.`);
+  toast(`${job.label} is running in the background${job.kind.startsWith("timetable") ? "" : ` (${job.size} learners)`}. You can keep working.`);
   for (let wait = 1500; job.status === "queued" || job.status === "running"; wait = Math.min(wait * 1.5, 10000)) {
     await new Promise((ok) => setTimeout(ok, wait));
     job = await api(`/jobs/${job.id}`);

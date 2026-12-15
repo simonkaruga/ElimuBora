@@ -39,6 +39,7 @@ import Reports from "./pages/Reports";
 import Setup from "./pages/Setup";
 import Staff from "./pages/Staff";
 import Stores from "./pages/Stores";
+import Timetable from "./pages/Timetable";
 import Transport from "./pages/Transport";
 
 const OPS = ["director", "principal", "deputy", "bursar", "staff"];
@@ -107,6 +108,7 @@ function Shell() {
       { to: "/exams", label: "Exams & analysis" },
       { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
       { to: "/learning", feature: "learning", label: "Homework & quizzes" },
+      { to: "/timetable", feature: "timetable", label: "Timetable" },
     ]],
     ["Insights", [
       { to: "/insights", feature: "insights", label: "Ask, warnings & trends" },
@@ -232,6 +234,7 @@ function Shell() {
             <Route path="/stores" element={<Stores />} />
             <Route path="/pocket-money" element={<PocketMoney />} />
             <Route path="/learning" element={<Lms />} />
+            <Route path="/timetable" element={<Timetable />} />
             <Route path="/insights" element={<Insights />} />
             <Route path="/group" element={<Group />} />
             <Route path="*" element={<Navigate to="/" />} />

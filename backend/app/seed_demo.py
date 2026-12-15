@@ -12,8 +12,8 @@ from sqlalchemy import select
 
 from . import migrate
 from .db import SessionLocal
-from .models import (Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, Mark, Membership, Stream,
-                     Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
+from .models import (BellSchedule, Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, Mark, Membership,
+                     Stream, Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
 from .security import hash_password
 from .services import defaults, invoicing, payments
 
@@ -39,6 +39,9 @@ def run() -> None:
             print("Added LMS, assistant, branches and partner-portal data to the existing demo school.")
         else:
             print("Demo school already exists.")
+        if db.scalar(select(BellSchedule.id).where(BellSchedule.tenant_id == existing.id)) is None:
+            seed_phase7(db, existing)
+            print("Added teachers, a timetable, the question bank and homework files to the demo school.")
         print_logins()
         return
     rnd = random.Random(7)
@@ -144,6 +147,7 @@ def run() -> None:
     db.commit()
     seed_phase3(db, t)
     seed_phase4(db, t)
+    seed_phase7(db, t)
     print(f"Demo school created with {len(learners)} learners.")
     print_logins()
 
@@ -160,14 +164,109 @@ DEMO_PIN = "123456"
 DEMO_LEARNER_ADM: str | None = None
 
 
+TEACHERS = ["Alice Njeri", "Brian Kiptoo", "Caroline Atieno", "Daniel Musyoka", "Esther Wanjiku", "Felix Ochieng",
+            "Gladys Chebet", "Hassan Abdi", "Irene Mwende", "James Kamau", "Kezia Nyambura", "Lucas Barasa",
+            "Mercy Akinyi", "Nicholas Koech", "Olive Muthoni", "Paul Wekesa", "Queenter Awuor", "Robert Maina",
+            "Sarah Jepkosgei", "Titus Mutiso", "Umi Hussein", "Victor Otieno", "Winnie Wairimu", "Yusuf Noor",
+            "Zipporah Moraa", "Anne Wangari", "Bernard Simiyu", "Cynthia Adhiambo"]
+
+
+def seed_phase7(db, t: Tenant) -> None:
+    """Teachers, the school day, rooms, what every class takes, a published timetable; bank questions and a quiz
+    that draws from them; a worksheet on the open homework."""
+    from fastapi import UploadFile
+    import io
+
+    from .deps import Ctx
+    from .models import Assignment, Stream as StreamM
+    from .routers import bank, lms, timetable
+    from .services import timetable as tt
+
+    def ctx_for(phone: str) -> Ctx:
+        u = db.scalar(select(User).where(User.phone == phone))
+        m = db.scalar(select(Membership).where(Membership.user_id == u.id, Membership.tenant_id == t.id))
+        return Ctx(db=db, user=u, membership=m, tenant=t, background=True)  # run the generator here, not as a job
+
+    head, teacher = ctx_for("254700000003"), ctx_for("254700000004")
+    ids = [teacher.user.id]
+    for i, name in enumerate(TEACHERS):
+        u = User(full_name=name, phone=f"2547000001{i:02d}", password_hash=hash_password("demo1234"))
+        db.add(u)
+        db.flush()
+        db.add(Membership(user_id=u.id, tenant_id=t.id, role="teacher"))
+        ids.append(u.id)
+    db.commit()
+
+    # ---- timetable
+    timetable.save_bells([timetable.BellIn(**b) for b in tt.PRESETS], head)
+    rooms = {n: timetable.add_room(timetable.RoomIn(name=n), head)["id"] for n in ("Science laboratory", "Workshop")}
+    subj = {s.code: s.id for s in db.scalars(select(Subject).where(Subject.tenant_id == t.id))}
+    code = {v: k for k, v in subj.items()}
+    load = dict.fromkeys(ids, 0)
+    pool: dict = {("junior", "MAT"): [ids[0]]}  # John Mutua teaches junior mathematics
+    spare = ids[1:]
+    for g in db.scalars(select(Grade).where(Grade.tenant_id == t.id).order_by(Grade.order)):
+        for st in db.scalars(select(StreamM).where(StreamM.grade_id == g.id).order_by(StreamM.name)):
+            rows = timetable.usual_loads(st.id, head)
+            one_teacher = g.level == "pre_primary" or g.name in ("Grade 1", "Grade 2", "Grade 3")
+            for r in rows:
+                c = code[r["subject_id"]]
+                team = pool.setdefault(st.id if one_teacher else (g.level, c), [])
+                who = next((i for i in team if load[i] + r["lessons"] <= 30), None)
+                if who is None:
+                    # a new teacher while there are some left, then whoever has the fewest lessons
+                    who = spare.pop(0) if spare else min(load, key=load.get)
+                    team.append(who)
+                load[who] += r["lessons"]
+                r["teacher_id"] = who
+                if g.level == "junior" and c in ("ISC", "PTS"):
+                    r["room_id"] = rooms["Science laboratory" if c == "ISC" else "Workshop"]
+                    r["doubles"] = 1
+            if rows:
+                timetable.save_loads(st.id, [timetable.LoadIn(**r) for r in rows], head)
+    made = timetable.generate(timetable.GenerateIn(name=f"Timetable {date.today().year}"), head)
+    timetable.publish(made["id"], True, head)
+
+    # ---- question bank, and a quiz where every learner gets a different paper
+    g7 = db.scalar(select(Grade).where(Grade.tenant_id == t.id, Grade.name == "Grade 7"))
+    rnd = random.Random(11)
+    qs = []
+    for i in range(24):
+        level = ("easy", "medium", "hard")[i % 3]
+        a, b = rnd.randint(2, 9 + 10 * (i % 3)), rnd.randint(2, 9 + 4 * (i % 3))
+        if i % 2:
+            topic, prompt, right = "Multiplication", f"What is {a} × {b}?", a * b
+            wrong = [a * b + a, a * b - b, a + b]
+        else:
+            topic, prompt, right = "Integers", f"What is {a} − {a + b}?", -b
+            wrong = [b, -b - 1, 2 * a + b]
+        options = list(dict.fromkeys(str(x) for x in [right, *wrong]))
+        qs.append(lms.QuestionIn(kind="single", prompt=prompt, options=options, answer=[0]))
+        bank.add_question(bank.BankIn(**qs[-1].model_dump(), subject_id=subj["MAT"], grade_id=g7.id, topic=topic,
+                                      difficulty=level), teacher)
+    quiz = lms.create_quiz(lms.QuizIn(grade_id=g7.id, subject_id=subj["MAT"], title="Integers and multiplication",
+                                      instructions="Ten questions, drawn at random for each learner.",
+                                      time_limit_minutes=20, max_attempts=2, pick_count=10, shuffle_questions=True,
+                                      shuffle_options=True, questions=qs), teacher)
+    lms.publish_quiz(quiz["id"], True, False, teacher)
+
+    # ---- a worksheet on the homework that is still open
+    hw = db.scalar(select(Assignment).where(Assignment.tenant_id == t.id, Assignment.due_on >= date.today())
+                   .order_by(Assignment.id.desc()))
+    if hw:
+        sheet = "Exercise 4B\n\n" + "\n".join(f"{i}. {q.prompt}" for i, q in enumerate(qs[:10], 1)) + "\n"
+        lms.add_assignment_files(hw.id, [UploadFile(io.BytesIO(sheet.encode()), filename="Exercise 4B.txt")], teacher)
+    db.commit()
+
+
 def seed_phase4(db, t: Tenant) -> None:
     """Learner logins, notes, homework and a quiz with attempts; assistant conversations; branches;
     ElimuBora's own admin and agent with a lead, an invoice and a commission."""
     global DEMO_LEARNER_ADM
     from .deps import Ctx
     from .models import AgentLead, AgentSchool, Branch, LearnerAccount, PlatformUser, Stream as StreamM
-    from .routers import lms, platform
-    from .services import assistant
+    from .routers import lms
+    from .services import assistant, billing
 
     def ctx_for(phone: str) -> Ctx:
         u = db.scalar(select(User).where(User.phone == phone))
@@ -291,9 +390,11 @@ def seed_phase4(db, t: Tenant) -> None:
                          status=status, county="Nakuru", phone=None,
                          notes="Uses paper receipts; bursar keen on M-Pesa matching." if status == "demo" else None))
     db.flush()
-    inv = platform.issue_invoice(db, t, today - timedelta(days=20))
+    t.trial_ends_on = None  # the demo school is a paying one
+    inv = billing.issue_invoice(db, t, today - timedelta(days=20))
     if inv:
-        platform.mark_paid(db, inv, today - timedelta(days=5), "QK7XZ1PL2")
+        db.flush()
+        billing.record_payment(db, t.id, inv.amount_cents, "manual", reference="QK7XZ1PL2")
     db.commit()
 
 

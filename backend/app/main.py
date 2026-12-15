@@ -10,8 +10,9 @@ from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from . import migrate, worker
 from .db import engine
-from .routers import (academics, account, accounting, assistant, attendance, auth, compliance, dashboard, export,
-                      finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup)
+from .routers import (academics, account, accounting, assistant, attendance, auth, bank, compliance, dashboard, export,
+                      finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup,
+                      timetable)
 from .services.ledger import PeriodClosed
 
 logging.basicConfig(level=logging.INFO)
@@ -50,7 +51,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
 
 for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
-          export.router, hr.router, accounting.router, ops.router, lms.router, lms.auth_router, assistant.router,
+          export.router, hr.router, accounting.router, ops.router, lms.router, lms.auth_router, bank.router, timetable.router, assistant.router,
           insights.router, platform.router, platform.school_router, account.router, jobs.router):
     app.include_router(r)
 

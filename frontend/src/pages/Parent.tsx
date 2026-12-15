@@ -4,6 +4,7 @@ import { has, useAuth } from "../auth";
 import { StkPush } from "../components/PaymentForms";
 import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
 import { date, dateTime, kes } from "../format";
+import { ClassWeek } from "../components/TimetableGrid";
 import { HomeworkList, QuizList } from "./LearnerApp";
 import { ReportCardView } from "./ReportCards";
 
@@ -57,8 +58,9 @@ export default function ParentApp() {
 
 function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
   const { me } = useAuth();
-  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning">(has(me, "fees") ? "fees" : "results");
+  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning" | "timetable">(has(me, "fees") ? "fees" : "results");
   const [learning, setLearning] = useState<Json | null>(null);
+  const [week, setWeek] = useState<Json | null | undefined>(undefined);
   const [wallet, setWallet] = useState<Json | null>(null);
   const [st, setSt] = useState<Json | null>(null);
   const [cards, setCards] = useState<Json[] | null>(null);
@@ -69,8 +71,9 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
     cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
     if (has(me, "operations")) cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
     if (has(me, "learning")) cachedGet(`/lms/child/${child.id}`).then((r) => setLearning(r.data)).catch(() => undefined);
+    if (has(me, "timetable")) cachedGet(`/timetable/child/${child.id}`).then((r) => setWeek(r.data.timetable)).catch(() => undefined);
   }, [child.id, me]);
-  const tabs = ([["fees", "Fees", "fees"], ["results", "Report cards", ""], ["learning", "Homework", "learning"], ["attendance", "Attendance", ""], ["wallet", "Pocket money", "operations"]] as [typeof tab, string, string][])
+  const tabs = ([["fees", "Fees", "fees"], ["results", "Report cards", ""], ["learning", "Homework", "learning"], ["timetable", "Timetable", "timetable"], ["attendance", "Attendance", ""], ["wallet", "Pocket money", "operations"]] as [typeof tab, string, string][])
     .filter(([, , f]) => has(me, f)).map(([k, l]) => [k, l] as [typeof tab, string]);
   return (
     <div className="stack">
@@ -78,6 +81,7 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
       <Card><strong style={{ fontSize: 16 }}>{child.name}</strong><div className="muted small">{child.grade} {child.stream}</div></Card>
       <Tabs value={tab} onChange={setTab} tabs={tabs} />
       {tab === "learning" && (learning ? <div className="stack"><HomeworkList items={learning.homework} readOnly />{learning.quizzes.length > 0 && <><strong>Quizzes</strong><QuizList items={learning.quizzes} /></>}</div> : <Empty>Loading…</Empty>)}
+      {tab === "timetable" && <ClassWeek t={week} />}
       {tab === "fees" && (st ? (
         <Card pad={false}>
           <table><tbody>{[...st.entries].reverse().map((e: Json) => (

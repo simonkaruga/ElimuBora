@@ -1,20 +1,21 @@
 """Learning: notes and links, homework with marking, and auto-marked online quizzes.
 Learners sign in with the school code, their admission number and a PIN; parents follow along."""
+import random
 import re
 import secrets
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import ACADEMIC, STAFF, Ctx, require
-from ..models import (Assignment, Grade, Learner, LearnerAccount, LmsResource, Membership, Quiz, QuizAttempt,
+from ..models import (Assignment, Grade, Learner, LearnerAccount, LmsFile, LmsResource, Membership, Quiz, QuizAttempt,
                       QuizQuestion, Stream, Subject, Submission, Tenant, User)
 from ..security import hash_otp, make_token
-from ..services import billing, messaging
+from ..services import billing, files, messaging
 from ..util import audit, now
 from .auth import _lifetime, _membership_out
 from .parent import my_learner_ids
@@ -150,16 +151,17 @@ class ResourceIn(BaseModel):
     grade_id: int
     stream_id: int | None = None
     subject_id: int | None = None
-    kind: str = Field("note", pattern="^(note|link|video)$")
+    kind: str = Field("note", pattern="^(note|link|video)$")  # files come in through /resources/file
     title: str = Field(min_length=2, max_length=200)
     body: str | None = None
     url: str | None = Field(None, pattern=r"^https?://")
 
 
-def resource_out(db, r: LmsResource) -> dict:
+def resource_out(db, r: LmsResource, attached: dict | None = None) -> dict:
+    attached = files.by_owner(db, "resource_id", [r.id]) if attached is None else attached
     return {"id": r.id, "grade_id": r.grade_id, "stream_id": r.stream_id, "subject_id": r.subject_id,
             "kind": r.kind, "title": r.title, "body": r.body, "url": r.url, "for": _scope_label(db, r),
-            "created_at": r.created_at}
+            "created_at": r.created_at, "files": attached.get(r.id, [])}
 
 
 @router.post("/resources")
@@ -178,7 +180,25 @@ def list_resources(grade_id: int | None = None, ctx: Ctx = Depends(require(*STAF
     q = select(LmsResource).where(LmsResource.tenant_id == ctx.tenant_id)
     if grade_id:
         q = q.where(LmsResource.grade_id == grade_id)
-    return [resource_out(ctx.db, r) for r in ctx.db.scalars(q.order_by(LmsResource.id.desc()).limit(300))]
+    rows = ctx.db.scalars(q.order_by(LmsResource.id.desc()).limit(300)).all()
+    attached = files.by_owner(ctx.db, "resource_id", [r.id for r in rows])
+    return [resource_out(ctx.db, r, attached) for r in rows]
+
+
+@router.post("/resources/file")
+def add_file_resource(grade_id: int = Form(), title: str = Form(min_length=2, max_length=200),
+                      stream_id: int | None = Form(None), subject_id: int | None = Form(None),
+                      body: str | None = Form(None), uploads: list[UploadFile] = File(alias="files"),
+                      ctx: Ctx = Depends(require(*TEACH))):
+    """Share files (past papers, schemes, worksheets) with a class, in one step."""
+    _check_scope(ctx, grade_id, stream_id, subject_id)
+    r = LmsResource(tenant_id=ctx.tenant_id, created_by=ctx.user.id, grade_id=grade_id, stream_id=stream_id or None,
+                    subject_id=subject_id or None, kind="file", title=title, body=body or None)
+    ctx.db.add(r)
+    ctx.db.flush()
+    files.attach(ctx.db, ctx.tenant_id, ctx.user.id, uploads, resource_id=r.id)
+    ctx.db.commit()
+    return resource_out(ctx.db, r)
 
 
 @router.delete("/resources/{resource_id}")
@@ -201,10 +221,11 @@ class AssignmentIn(BaseModel):
     sms_parents: bool = False
 
 
-def assignment_out(db, a: Assignment, counts: dict | None = None) -> dict:
+def assignment_out(db, a: Assignment, counts: dict | None = None, attached: dict | None = None) -> dict:
+    attached = files.by_owner(db, "assignment_id", [a.id]) if attached is None else attached
     d = {"id": a.id, "grade_id": a.grade_id, "stream_id": a.stream_id, "subject_id": a.subject_id,
          "title": a.title, "instructions": a.instructions, "due_on": a.due_on, "max_score": a.max_score,
-         "for": _scope_label(db, a), "created_at": a.created_at}
+         "for": _scope_label(db, a), "created_at": a.created_at, "files": attached.get(a.id, [])}
     if counts is not None:
         d.update(counts)
     return d
@@ -239,11 +260,12 @@ def list_assignments(grade_id: int | None = None, ctx: Ctx = Depends(require(*ST
     stats = {aid: (int(s), int(m)) for aid, s, m in ctx.db.execute(
         select(Submission.assignment_id, func.count(Submission.submitted_at), func.count(Submission.score))
         .where(Submission.assignment_id.in_([a.id for a in rows] or [0])).group_by(Submission.assignment_id))}
+    attached = files.by_owner(ctx.db, "assignment_id", [a.id for a in rows])
     out = []
     for a in rows:
         size = len(_class_learners(ctx.db, ctx.tenant_id, a.grade_id, a.stream_id))
         s, m = stats.get(a.id, (0, 0))
-        out.append(assignment_out(ctx.db, a, {"class_size": size, "submitted": s, "marked": m}))
+        out.append(assignment_out(ctx.db, a, {"class_size": size, "submitted": s, "marked": m}, attached))
     return out
 
 
@@ -251,11 +273,13 @@ def list_assignments(grade_id: int | None = None, ctx: Ctx = Depends(require(*ST
 def assignment_roster(assignment_id: int, ctx: Ctx = Depends(require(*STAFF))):
     a = ctx.get(Assignment, assignment_id)
     subs = {s.learner_id: s for s in ctx.db.scalars(select(Submission).where(Submission.assignment_id == a.id))}
+    handed_in = files.by_owner(ctx.db, "submission_id", [s.id for s in subs.values() if s.submitted_at])
     roster = []
     for l in _class_learners(ctx.db, ctx.tenant_id, a.grade_id, a.stream_id):
         s = subs.get(l.id)
         roster.append({"learner_id": l.id, "name": l.full_name, "admission_no": l.admission_no,
                        "answer": s.answer if s else None, "submitted_at": s.submitted_at if s else None,
+                       "files": handed_in.get(s.id, []) if s else [],
                        "late": bool(s and s.submitted_at and s.submitted_at.date() > a.due_on),
                        "score": s.score if s else None, "feedback": s.feedback if s else None})
     return {"assignment": assignment_out(ctx.db, a), "roster": roster}
@@ -293,6 +317,68 @@ def delete_assignment(assignment_id: int, ctx: Ctx = Depends(require(*TEACH))):
     return {"ok": True}
 
 
+# ================================================================== files
+
+@router.post("/assignments/{assignment_id}/files")
+def add_assignment_files(assignment_id: int, uploads: list[UploadFile] = File(alias="files"),
+                         ctx: Ctx = Depends(require(*TEACH))):
+    a = ctx.get(Assignment, assignment_id)
+    rows = files.attach(ctx.db, ctx.tenant_id, ctx.user.id, uploads, assignment_id=a.id)
+    ctx.db.commit()
+    return [files.file_out(f) for f in rows]
+
+
+def _file_learners(ctx: Ctx) -> list[Learner]:
+    """Whose files a learner or parent may open."""
+    if ctx.role == "learner":
+        return [me_learner(ctx)]
+    return [ctx.get(Learner, i) for i in my_learner_ids(ctx)]
+
+
+def _may_open(ctx: Ctx, f: LmsFile) -> bool:
+    if ctx.role in STAFF:
+        return True
+    mine = _file_learners(ctx)
+    if f.submission_id:
+        return ctx.db.get(Submission, f.submission_id).learner_id in {l.id for l in mine}
+    item = ctx.db.get(Assignment, f.assignment_id) if f.assignment_id else ctx.db.get(LmsResource, f.resource_id)
+    if isinstance(item, LmsResource) and not item.is_published:
+        return False
+    return any(_targets(ctx.db, item, l) for l in mine)
+
+
+@router.get("/files/{file_id}")
+def open_file(file_id: int, ctx: Ctx = Depends(require(*STAFF, "learner", "parent"))):
+    f = ctx.get(LmsFile, file_id)
+    if not _may_open(ctx, f):
+        raise HTTPException(404, "File not found")
+    return files.as_download(f)
+
+
+@router.delete("/files/{file_id}")
+def delete_file(file_id: int, ctx: Ctx = Depends(require(*TEACH, "learner"))):
+    """Teachers remove what teachers shared; learners remove their own work until it is marked."""
+    f = ctx.get(LmsFile, file_id)
+    if ctx.role == "learner":
+        s = ctx.db.get(Submission, f.submission_id) if f.submission_id else None
+        if s is None or s.learner_id != me_learner(ctx).id:
+            raise HTTPException(404, "File not found")
+        if s.score is not None:
+            raise HTTPException(409, "Your teacher has already marked this")
+        ctx.db.delete(f)
+        ctx.db.flush()
+        if s.submitted_at and not s.answer and not files.by_owner(ctx.db, "submission_id", [s.id]):
+            s.submitted_at = None  # nothing is left: it is no longer handed in
+    elif f.submission_id:
+        raise HTTPException(403, "This is the learner's work")
+    else:
+        if f.resource_id and len(files.by_owner(ctx.db, "resource_id", [f.resource_id])[f.resource_id]) == 1:
+            raise HTTPException(409, "This is the only file here; remove the whole item instead")
+        ctx.db.delete(f)
+    ctx.db.commit()
+    return {"ok": True}
+
+
 # ================================================================== quizzes
 
 class QuestionIn(BaseModel):
@@ -315,6 +401,9 @@ class QuizIn(BaseModel):
     closes_at: datetime | None = None
     max_attempts: int = Field(1, ge=1, le=10)
     show_answers: bool = True
+    pick_count: int | None = Field(None, ge=1, le=200)  # each attempt draws this many at random
+    shuffle_questions: bool = False
+    shuffle_options: bool = False
     questions: list[QuestionIn] = []
 
 
@@ -340,6 +429,15 @@ def _validate_question(i: int, q: QuestionIn) -> QuestionIn:
     return q
 
 
+def paper_size(z: Quiz) -> int:
+    return min(z.pick_count or len(z.questions), len(z.questions))
+
+
+def paper_points(z: Quiz) -> float:
+    """What one attempt is out of. When questions are drawn at random they all carry the same points."""
+    return paper_size(z) * z.questions[0].points if z.pick_count and z.questions else sum(q.points for q in z.questions)
+
+
 def quiz_out(db, z: Quiz, with_answers: bool) -> dict:
     qs = []
     for q in z.questions:
@@ -351,13 +449,22 @@ def quiz_out(db, z: Quiz, with_answers: bool) -> dict:
             "title": z.title, "instructions": z.instructions, "time_limit_minutes": z.time_limit_minutes,
             "opens_at": z.opens_at, "closes_at": z.closes_at, "max_attempts": z.max_attempts,
             "show_answers": z.show_answers, "is_published": z.is_published, "for": _scope_label(db, z),
-            "total_points": sum(q.points for q in z.questions), "questions": qs}
+            "pick_count": z.pick_count, "shuffle_questions": z.shuffle_questions,
+            "shuffle_options": z.shuffle_options, "paper_size": paper_size(z),
+            "total_points": paper_points(z), "questions": qs}
 
 
 def _save_quiz(ctx: Ctx, z: Quiz, body: QuizIn) -> None:
     _check_scope(ctx, body.grade_id, body.stream_id, body.subject_id)
     if body.opens_at and body.closes_at and body.closes_at <= body.opens_at:
         raise HTTPException(422, "The quiz closes before it opens")
+    if body.pick_count:
+        if body.questions and body.pick_count > len(body.questions):
+            raise HTTPException(422, f"Each learner gets {body.pick_count} questions but there are only "
+                                     f"{len(body.questions)}")
+        if len({q.points for q in body.questions}) > 1:
+            raise HTTPException(422, "When learners get different questions, every question must carry the same "
+                                     "points, so that all papers are out of the same total")
     data = body.model_dump(exclude={"questions"})
     for k, v in data.items():
         setattr(z, k, v)
@@ -416,6 +523,8 @@ def publish_quiz(quiz_id: int, publish: bool = True, sms_parents: bool = False,
     z = ctx.get(Quiz, quiz_id)
     if publish and not z.questions:
         raise HTTPException(422, "Add questions first")
+    if publish and z.pick_count and z.pick_count > len(z.questions):
+        raise HTTPException(422, f"Each learner gets {z.pick_count} questions but there are only {len(z.questions)}")
     z.is_published = publish
     sent = 0
     if publish and sms_parents:
@@ -431,7 +540,7 @@ def publish_quiz(quiz_id: int, publish: bool = True, sms_parents: bool = False,
 
 @router.get("/quizzes/{quiz_id}/results")
 def quiz_results(quiz_id: int, ctx: Ctx = Depends(require(*STAFF))):
-    """Best attempt per learner, the class mean, and how many got each question right."""
+    """Best attempt per learner, the class mean, and how many got each question right (of those who had it)."""
     z = ctx.get(Quiz, quiz_id)
     attempts = ctx.db.scalars(select(QuizAttempt).where(QuizAttempt.quiz_id == z.id,
                                                         QuizAttempt.submitted_at.is_not(None))).all()
@@ -439,7 +548,7 @@ def quiz_results(quiz_id: int, ctx: Ctx = Depends(require(*STAFF))):
     for a in attempts:
         if a.learner_id not in best or (a.score or 0) > (best[a.learner_id].score or 0):
             best[a.learner_id] = a
-    total = sum(q.points for q in z.questions) or 1
+    total = paper_points(z) or 1
     roster = []
     for l in _class_learners(ctx.db, ctx.tenant_id, z.grade_id, z.stream_id):
         a = best.get(l.id)
@@ -449,9 +558,10 @@ def quiz_results(quiz_id: int, ctx: Ctx = Depends(require(*STAFF))):
                        "submitted_at": a.submitted_at if a else None, "late": a.late if a else False})
     items = []
     for q in z.questions:
-        right = sum(1 for a in best.values() if _grade_one(q, (a.answers or {}).get(str(q.id))) == q.points)
-        items.append({"question_id": q.id, "prompt": q.prompt, "correct": right, "answered": len(best),
-                      "percent": round(right / len(best) * 100) if best else None})
+        had = [a for a in best.values() if a.paper is None or q.id in a.paper["q"]]
+        right = sum(1 for a in had if _grade_one(q, (a.answers or {}).get(str(q.id))) == q.points)
+        items.append({"question_id": q.id, "prompt": q.prompt, "correct": right, "answered": len(had),
+                      "percent": round(right / len(had) * 100) if had else None})
     scores = [r["percent"] for r in roster if r["percent"] is not None]
     return {"quiz": quiz_out(ctx.db, z, True), "roster": roster, "items": items,
             "mean_percent": round(sum(scores) / len(scores), 1) if scores else None,
@@ -486,6 +596,62 @@ def _grade_one(q: QuizQuestion, given) -> float:
     return q.points if chosen == list(q.answer) else 0
 
 
+# ================================================================== each learner's own paper
+
+_rnd = random.SystemRandom()
+
+
+def _make_paper(z: Quiz, earlier: list[QuizAttempt]) -> dict | None:
+    """Draw and shuffle for one attempt. A second attempt gets questions the learner has not seen yet, where the
+    quiz has enough of them. None: everyone gets the quiz as written."""
+    if not (z.pick_count or z.shuffle_questions or z.shuffle_options):
+        return None
+    qs = list(z.questions)
+    if z.pick_count and z.pick_count < len(qs):
+        seen = {i for a in earlier if a.paper for i in a.paper["q"]}
+        drawn = sorted(qs, key=lambda q: (q.id in seen, _rnd.random()))[:z.pick_count]
+        qs = [q for q in qs if q in drawn]
+    if z.shuffle_questions:
+        _rnd.shuffle(qs)
+    order = {}
+    if z.shuffle_options:
+        for q in qs:
+            if q.kind in ("single", "multi"):
+                order[str(q.id)] = _rnd.sample(range(len(q.options)), len(q.options))
+    return {"q": [q.id for q in qs], "o": order}
+
+
+def _paper_questions(z: Quiz, a: QuizAttempt) -> list[QuizQuestion]:
+    if a.paper is None:
+        return list(z.questions)
+    by_id = {q.id: q for q in z.questions}
+    return [by_id[i] for i in a.paper["q"] if i in by_id]
+
+
+def _order(a: QuizAttempt, question_id) -> list[int] | None:
+    return a.paper["o"].get(str(question_id)) if a.paper else None
+
+
+def _from_screen(a: QuizAttempt, question_id, given):
+    """Answers are stored by the option's place in the quiz; the learner's screen knows only its own order."""
+    order = _order(a, question_id)
+    if order is None or not isinstance(given, list):
+        return given
+    return [order[i] for i in given if isinstance(i, int) and 0 <= i < len(order)]
+
+
+def _to_screen(a: QuizAttempt, question_id, stored):
+    order = _order(a, question_id)
+    if order is None or not isinstance(stored, list):
+        return stored
+    return [order.index(i) for i in stored if i in order]
+
+
+def _screen_options(a: QuizAttempt, q: QuizQuestion) -> list[str]:
+    order = _order(a, q.id)
+    return [q.options[i] for i in order] if order else q.options
+
+
 # ================================================================== the learner's side
 
 def _available(z: Quiz) -> str | None:
@@ -507,17 +673,22 @@ def _deadline(z: Quiz, a: QuizAttempt) -> datetime | None:
 
 def learning_for(db, l: Learner, include_answers: bool = False) -> dict:
     t = l.tenant_id
-    res = [resource_out(db, r) for r in db.scalars(select(LmsResource).where(
+    notes = [r for r in db.scalars(select(LmsResource).where(
         LmsResource.tenant_id == t, LmsResource.is_published, LmsResource.grade_id == l.grade_id)
         .order_by(LmsResource.id.desc()).limit(100)) if _targets(db, r, l)]
+    attached = files.by_owner(db, "resource_id", [r.id for r in notes])
+    res = [resource_out(db, r, attached) for r in notes]
     subs = {s.assignment_id: s for s in db.scalars(select(Submission).where(Submission.learner_id == l.id))}
+    my_files = files.by_owner(db, "submission_id", [s.id for s in subs.values()])
     homework = []
-    for a in db.scalars(select(Assignment).where(Assignment.tenant_id == t, Assignment.grade_id == l.grade_id)
-                        .order_by(Assignment.due_on.desc()).limit(100)):
-        if not _targets(db, a, l):
-            continue
+    tasks = [a for a in db.scalars(select(Assignment).where(Assignment.tenant_id == t,
+                                                            Assignment.grade_id == l.grade_id)
+                                   .order_by(Assignment.due_on.desc()).limit(100)) if _targets(db, a, l)]
+    attached = files.by_owner(db, "assignment_id", [a.id for a in tasks])
+    for a in tasks:
         s = subs.get(a.id)
-        homework.append({**assignment_out(db, a), "answer": s.answer if s else None,
+        homework.append({**assignment_out(db, a, attached=attached), "my_files": my_files.get(s.id, []) if s else [],
+                         "answer": s.answer if s else None,
                          "submitted_at": s.submitted_at if s else None, "score": s.score if s else None,
                          "feedback": s.feedback if s else None,
                          "status": "marked" if s and s.score is not None else "submitted" if s and s.submitted_at
@@ -534,10 +705,10 @@ def learning_for(db, l: Learner, include_answers: bool = False) -> dict:
         done = [a for a in mine if a.submitted_at]
         open_attempt = next((a for a in mine if not a.submitted_at), None)
         best = max((a.score or 0 for a in done), default=None)
-        total = sum(q.points for q in z.questions)
+        total = paper_points(z)
         quizzes.append({"id": z.id, "title": z.title, "for": _scope_label(db, z), "instructions": z.instructions,
                         "time_limit_minutes": z.time_limit_minutes, "closes_at": z.closes_at,
-                        "question_count": len(z.questions), "total_points": total,
+                        "question_count": paper_size(z), "total_points": total,
                         "attempts_used": len(done), "max_attempts": z.max_attempts,
                         "best_score": best, "best_percent": round(best / total * 100, 1) if best is not None and total
                         else None, "in_progress_id": open_attempt.id if open_attempt else None,
@@ -556,24 +727,46 @@ def my_learning(ctx: Ctx = Depends(require("learner"))):
 
 
 class SubmitIn(BaseModel):
-    answer: str = Field(min_length=1, max_length=20000)
+    answer: str = Field("", max_length=20000)  # may be empty when files are attached
 
 
-@router.post("/my/assignments/{assignment_id}/submit")
-def submit_homework(assignment_id: int, body: SubmitIn, ctx: Ctx = Depends(require("learner"))):
+def _my_submission(ctx: Ctx, assignment_id: int) -> tuple[Assignment, Submission]:
+    """This learner's submission, created if needed and locked. 409 once marked."""
     l = me_learner(ctx)
     a = ctx.get(Assignment, assignment_id)
     if not _targets(ctx.db, a, l):
         raise HTTPException(404, "Assignment not found")
+    ctx.db.scalar(select(LearnerAccount).where(LearnerAccount.learner_id == l.id).with_for_update())
     s = ctx.db.scalar(select(Submission).where(Submission.assignment_id == a.id, Submission.learner_id == l.id))
     if s is None:
         s = Submission(tenant_id=ctx.tenant_id, assignment_id=a.id, learner_id=l.id)
         ctx.db.add(s)
+        ctx.db.flush()
     if s.score is not None:
         raise HTTPException(409, "Your teacher has already marked this")
-    s.answer, s.submitted_at = body.answer, now()
+    return a, s
+
+
+@router.post("/my/assignments/{assignment_id}/submit")
+def submit_homework(assignment_id: int, body: SubmitIn, ctx: Ctx = Depends(require("learner"))):
+    a, s = _my_submission(ctx, assignment_id)
+    if not body.answer.strip() and not files.by_owner(ctx.db, "submission_id", [s.id]):
+        raise HTTPException(422, "Write an answer or attach your work")
+    s.answer, s.submitted_at = body.answer.strip() or None, now()
     ctx.db.commit()
     return {"ok": True, "late": s.submitted_at.date() > a.due_on}
+
+
+@router.post("/my/assignments/{assignment_id}/files")
+def attach_homework(assignment_id: int, uploads: list[UploadFile] = File(alias="files"),
+                    ctx: Ctx = Depends(require("learner"))):
+    """Attach work. It is handed in with /submit; adding to work already handed in counts as handing in again."""
+    a, s = _my_submission(ctx, assignment_id)
+    rows = files.attach(ctx.db, ctx.tenant_id, ctx.user.id, uploads, submission_id=s.id)
+    if s.submitted_at:
+        s.submitted_at = now()
+    ctx.db.commit()
+    return [files.file_out(f) for f in rows]
 
 
 @router.post("/my/quizzes/{quiz_id}/start")
@@ -594,12 +787,14 @@ def start_quiz(quiz_id: int, ctx: Ctx = Depends(require("learner"))):
         if sum(1 for x in mine if x.submitted_at) >= z.max_attempts:
             raise HTTPException(409, "No attempts left")
         a = QuizAttempt(tenant_id=ctx.tenant_id, quiz_id=z.id, learner_id=l.id, attempt_no=len(mine) + 1,
-                        started_at=now())
+                        started_at=now(), paper=_make_paper(z, mine))
         ctx.db.add(a)
         ctx.db.commit()
-    q = quiz_out(ctx.db, z, False)
+    out = quiz_out(ctx.db, z, False)
+    out["questions"] = [{"id": q.id, "kind": q.kind, "prompt": q.prompt, "options": _screen_options(a, q),
+                         "points": q.points} for q in _paper_questions(z, a)]
     return {"attempt_id": a.id, "started_at": a.started_at, "deadline": _deadline(z, a), "server_now": now(),
-            "saved_answers": a.answers or {}, "quiz": q}
+            "saved_answers": {k: _to_screen(a, k, v) for k, v in (a.answers or {}).items()}, "quiz": out}
 
 
 class AnswersIn(BaseModel):
@@ -619,8 +814,9 @@ def submit_quiz(attempt_id: int, body: AnswersIn, ctx: Ctx = Depends(require("le
     if a.submitted_at:
         raise HTTPException(409, "Already submitted")
     z = ctx.db.get(Quiz, a.quiz_id)
-    valid = {str(q.id) for q in z.questions}
-    answers = {k: v for k, v in body.answers.items() if k in valid}
+    paper = _paper_questions(z, a)
+    valid = {str(q.id) for q in paper}
+    answers = {k: _from_screen(a, k, v) for k, v in body.answers.items() if k in valid}
     deadline = _deadline(z, a)
     t = now()
     if not body.final:  # autosave while answering
@@ -633,15 +829,16 @@ def submit_quiz(attempt_id: int, body: AnswersIn, ctx: Ctx = Depends(require("le
         answers = a.answers or {}  # only what was autosaved before time ran out counts
     else:
         a.answers = answers
-    a.score = sum(_grade_one(q, answers.get(str(q.id))) for q in z.questions)
-    a.max_score = sum(q.points for q in z.questions)
+    a.score = sum(_grade_one(q, answers.get(str(q.id))) for q in paper)
+    a.max_score = sum(q.points for q in paper)
     a.submitted_at = t
     ctx.db.commit()
     review = None
     if z.show_answers:
-        review = [{"question_id": q.id, "prompt": q.prompt, "options": q.options, "kind": q.kind,
-                   "your_answer": answers.get(str(q.id)), "answer": q.answer, "explanation": q.explanation,
-                   "points": q.points, "earned": _grade_one(q, answers.get(str(q.id)))} for q in z.questions]
+        review = [{"question_id": q.id, "prompt": q.prompt, "options": _screen_options(a, q), "kind": q.kind,
+                   "your_answer": _to_screen(a, q.id, answers.get(str(q.id))), "answer": _to_screen(a, q.id, q.answer),
+                   "explanation": q.explanation, "points": q.points,
+                   "earned": _grade_one(q, answers.get(str(q.id)))} for q in paper]
     return {"score": a.score, "max_score": a.max_score,
             "percent": round(a.score / a.max_score * 100, 1) if a.max_score else None, "late": a.late,
             "review": review}

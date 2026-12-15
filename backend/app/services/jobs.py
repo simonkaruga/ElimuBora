@@ -22,12 +22,13 @@ STALE_AFTER = timedelta(minutes=30)  # a "running" job older than this lost its 
 
 
 def _registry() -> dict:
-    from ..routers import academics, finance, messages
+    from ..routers import academics, finance, messages, timetable
     return {
         "invoices.generate": (finance.generate_invoices, finance.GenerateIn, "Term invoices"),
         "reminders.send": (finance.send_reminders, finance.ReminderIn, "Fee reminders"),
         "messages.bulk": (messages.bulk, messages.BulkIn, "Bulk message"),
         "report_cards.generate": (academics.generate_report_cards, academics.GenerateIn, "Report cards"),
+        "timetable.generate": (timetable.generate, timetable.GenerateIn, "The timetable"),
     }
 
 

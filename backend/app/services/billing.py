@@ -41,13 +41,14 @@ RANK = {"free": 0, "core": 1, "complete": 2}
 COMMISSION_DAYS = 365  # agents earn on invoices issued in a school's first year
 
 # What each paid feature needs. The master plan's pricing table names most of them; homework and quizzes,
-# insights, the assistant, HR and the library are not in it and are placed here by judgement.
+# timetables, insights, the assistant, HR and the library are not in it and are placed here by judgement.
 FEATURES = {
     "fees": ("core", "Fees, invoices and M-Pesa"),
     "messaging": ("core", "SMS and WhatsApp messages"),
     "exam_analysis": ("core", "Exam analysis"),
     "insights": ("core", "Ask the data, early warnings and trends"),
     "learning": ("core", "Homework and quizzes"),
+    "timetable": ("core", "Timetables"),
     "assistant": ("core", "The parent assistant on WhatsApp and SMS"),
     "accounting": ("complete", "Accounting, expenses and bank reconciliation"),
     "hr": ("complete", "Staff records, leave and payroll"),
@@ -69,6 +70,7 @@ RULES = [(re.compile(p), f) for p, f in [
     (r"^/api/academics/exams/\d+/analysis", "exam_analysis"),
     (r"^/api/insights/", "insights"),
     (r"^/api/lms/", "learning"),
+    (r"^/api/timetable(/|$)", "timetable"),
     (r"^/api/assistant/", "assistant"),
     (r"^/api/accounting/", "accounting"),
     (r"^/api/hr/", "hr"),
