@@ -9,15 +9,49 @@ from ..models import Account, JournalEntry, JournalLine, VoteHead
 
 STANDARD_ACCOUNTS = [
     ("1000", "Cash on hand", "asset"),
+    ("1005", "Petty cash", "asset"),
     ("1010", "M-Pesa paybill", "asset"),
     ("1020", "Bank", "asset"),
     ("1030", "Stores (payment in kind)", "asset"),
     ("1100", "Fees receivable", "asset"),
+    ("1040", "Inventory (stores)", "asset"),
     ("1110", "Bursaries and grants receivable", "asset"),
     ("2000", "Unallocated receipts (suspense)", "liability"),
+    ("2100", "PAYE payable", "liability"),
+    ("2110", "NSSF payable", "liability"),
+    ("2120", "SHIF payable", "liability"),
+    ("2130", "Housing levy payable", "liability"),
+    ("2140", "Other staff deductions payable", "liability"),
+    ("2150", "Net salaries payable", "liability"),
+    ("2200", "Suppliers (accounts payable)", "liability"),
+    ("2300", "Pocket money held for learners", "liability"),
     ("3000", "Accumulated fund", "equity"),
     ("4999", "Other fee income", "income"),
+    # Non-fee income uses letter codes: fee income accounts are "4" + vote-head id, so any 4-digit
+    # number could collide with a vote head's account.
+    ("4R01", "Canteen and tuck-shop sales", "income"),
+    ("4R02", "Other income", "income"),
+    ("5000", "Salaries and wages", "expense"),
+    ("5010", "Employer NSSF and housing levy", "expense"),
+    ("5100", "Food and provisions", "expense"),
+    ("5110", "Electricity, water and fuel", "expense"),
+    ("5120", "Repairs and maintenance", "expense"),
+    ("5130", "Teaching and learning materials", "expense"),
+    ("5140", "Transport and vehicle running", "expense"),
+    ("5150", "Office and administration", "expense"),
+    ("5160", "Medical", "expense"),
+    ("5170", "Boarding supplies", "expense"),
+    ("5180", "Bank charges", "expense"),
+    ("5190", "Stock losses and write-offs", "expense"),
+    ("5199", "Other expenses", "expense"),
 ]
+
+PAY_ACCOUNT = {"cash": "1000", "petty_cash": "1005", "mpesa": "1010", "bank": "1020", "cheque": "1020",
+               "eft": "1020"}
+
+
+class PeriodClosed(ValueError):
+    """Posting into a term whose books have been closed."""
 
 METHOD_ACCOUNT = {
     "cash": "1000", "mpesa": "1010", "bank": "1020", "eft": "1020", "cheque": "1020",
@@ -51,12 +85,38 @@ def account(db: Session, tenant_id: int, code: str) -> Account:
     if acct is None:
         ensure_standard_accounts(db, tenant_id)
         acct = db.scalar(select(Account).where(Account.tenant_id == tenant_id, Account.code == code))
+    if acct is None:
+        raise ValueError(f"No account with code {code}")
     return acct
+
+
+def ensure_cash(db: Session, tenant_id: int, code: str, amount_cents: int) -> None:
+    """Cash and petty cash are physical: you cannot pay out more than the box holds. (Bank and M-Pesa are not
+    checked here; an overdraft is the bank's call.)"""
+    if code in ("1000", "1005"):
+        held = balance_of(db, tenant_id, code)
+        if held < amount_cents:
+            name = "Petty cash" if code == "1005" else "Cash on hand"
+            raise ValueError(f"{name} only holds KES {held / 100:,.0f}. Top it up first.")
+
+
+def balance_of(db: Session, tenant_id: int, code: str, as_of: date | None = None) -> int:
+    """Debit-positive balance of one account."""
+    q = (select(func.coalesce(func.sum(JournalLine.debit_cents - JournalLine.credit_cents), 0))
+         .join(Account, Account.id == JournalLine.account_id).join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+         .where(Account.tenant_id == tenant_id, Account.code == code))
+    if as_of:
+        q = q.where(JournalEntry.entry_date <= as_of)
+    return int(db.scalar(q) or 0)
 
 
 def post(db: Session, tenant_id: int, entry_date: date, memo: str, source_type: str, source_id: int | None,
          lines: list[tuple[Account, int, int]]) -> JournalEntry:
     """lines: (account, debit_cents, credit_cents). Refuses an unbalanced entry."""
+    from ..models import Tenant
+    closed = ((db.get(Tenant, tenant_id).settings or {}).get("books_closed_through"))
+    if closed and entry_date <= date.fromisoformat(closed):
+        raise PeriodClosed(f"The books are closed up to {closed}. Post this on a later date.")
     debit = sum(d for _, d, _ in lines)
     credit = sum(c for _, _, c in lines)
     if debit != credit:

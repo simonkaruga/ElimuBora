@@ -67,6 +67,25 @@ def read_rows(filename: str, content: bytes) -> list[dict]:
     return out
 
 
+def read_table(filename: str, content: bytes) -> list[dict]:
+    """Rows keyed by the lower-cased header as written (no alias mapping). For bank statements and stock lists."""
+    if filename.lower().endswith((".xlsx", ".xlsm")):
+        ws = load_workbook(io.BytesIO(content), read_only=True, data_only=True).active
+        rows = list(ws.iter_rows(values_only=True))
+    else:
+        rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig", errors="replace"))))
+    # bank exports often have a few lines of letterhead before the real header row
+    start = next((i for i, r in enumerate(rows[:15]) if sum(1 for c in r if c not in (None, "")) >= 3), 0)
+    if not rows:
+        return []
+    header = [str(h).strip().lower() if h is not None else None for h in rows[start]]
+    out = []
+    for r in rows[start + 1:]:
+        if any(c not in (None, "") for c in r):
+            out.append({k: (v.strip() if isinstance(v, str) else v) for k, v in zip(header, r) if k})
+    return out
+
+
 def _date(v) -> date | None:
     if v in (None, ""):
         return None
@@ -74,9 +93,12 @@ def _date(v) -> date | None:
         return v.date()
     if isinstance(v, date):
         return v
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%d.%m.%Y"):
+    text = str(v).strip()
+    if len(text) > 10 and text[10] in " T":  # "2026-03-04 10:22:01", M-Pesa statement style
+        text = text[:10]
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%d.%m.%Y", "%d %b %Y", "%d-%b-%Y", "%d-%b-%y"):
         try:
-            return datetime.strptime(str(v).strip(), fmt).date()
+            return datetime.strptime(text, fmt).date()
         except ValueError:
             pass
     raise ValueError(f"Unrecognised date '{v}'")

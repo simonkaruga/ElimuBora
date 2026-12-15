@@ -1,14 +1,16 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from .db import Base, engine
-from .routers import (academics, attendance, auth, compliance, dashboard, export, finance, learners, messages, mpesa,
-                      parent, setup)
+from .routers import (academics, accounting, attendance, auth, compliance, dashboard, export, finance, hr, learners,
+                      messages, mpesa, ops, parent, setup)
+from .services.ledger import PeriodClosed
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
@@ -30,8 +32,13 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
 
 for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
-          export.router):
+          export.router, hr.router, accounting.router, ops.router):
     app.include_router(r)
+
+
+@app.exception_handler(PeriodClosed)
+async def period_closed(_req: Request, exc: PeriodClosed):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.get("/api/health")

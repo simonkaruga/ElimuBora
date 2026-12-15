@@ -164,19 +164,27 @@ def cashflow(weeks: int = 8, ctx: Ctx = Depends(require(*FINANCE))):
     if term:
         cap = capitation(term.id, ctx)
         cap_owed = max(cap["shortfall_cents"], 0)
-    bills = ctx.db.scalars(select(PendingBill).where(PendingBill.tenant_id == ctx.tenant_id,
-                                                     PendingBill.status == "unpaid")).all()
-    rows, remaining = [], outstanding
+    from ..models import SupplierBill
+    from ..services import ledger
+    # (amount, due date): informal pending bills plus supplier bills entered in accounting
+    bills = [(b.amount_cents, b.due_on) for b in ctx.db.scalars(select(PendingBill).where(
+        PendingBill.tenant_id == ctx.tenant_id, PendingBill.status == "unpaid"))]
+    bills += [(b.amount_cents - b.paid_cents, b.due_on) for b in ctx.db.scalars(select(SupplierBill).where(
+        SupplierBill.tenant_id == ctx.tenant_id, SupplierBill.status.in_(("unpaid", "part_paid"))))]
+    cash_now = sum(ledger.balance_of(ctx.db, ctx.tenant_id, c) for c in ("1000", "1005", "1010", "1020"))
+    rows, remaining, running = [], outstanding, cash_now
     for w in range(weeks):
         start, end = today + timedelta(days=7 * w), today + timedelta(days=7 * w + 6)
         fees = min(weekly_fees, remaining)
         remaining -= fees
-        due = sum(b.amount_cents for b in bills if b.due_on and start <= b.due_on <= end) + (
-            sum(b.amount_cents for b in bills if (not b.due_on or b.due_on < today)) if w == 0 else 0)
+        due = sum(a for a, d in bills if d and start <= d <= end) + (
+            sum(a for a, d in bills if (not d or d < today)) if w == 0 else 0)
+        running += fees - due
         rows.append({"week_start": start, "expected_fees_cents": fees, "bills_due_cents": due,
-                     "net_cents": fees - due})
+                     "net_cents": fees - due, "closing_cash_cents": running})
     invoiced = ctx.db.scalar(select(func.coalesce(func.sum(Invoice.total_cents), 0)).where(
         Invoice.tenant_id == ctx.tenant_id, Invoice.status == "open")) or 0
     return {"outstanding_fees_cents": outstanding, "weekly_collection_rate_cents": weekly_fees,
-            "capitation_owed_cents": cap_owed, "pending_bills_cents": sum(b.amount_cents for b in bills),
+            "capitation_owed_cents": cap_owed, "pending_bills_cents": sum(a for a, _ in bills),
+            "cash_now_cents": cash_now,
             "lifetime_invoiced_cents": int(invoiced), "weeks": rows}

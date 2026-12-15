@@ -58,7 +58,7 @@ createdb elimubora_test
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-The 24 end-to-end API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions.
+The 39 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money.
 
 ## What is built
 
@@ -78,13 +78,19 @@ The 24 end-to-end API tests cover invoicing, M-Pesa C2B and STK (including dupli
 | CBE and exams | Strands and sub-strands, assessment tasks rated on versioned rubrics, exam mark entry, ranking (overall and stream), subject/stream analysis, deviation and top improvers |
 | Report cards | Frozen snapshots combining exam, CBE levels, attendance and balance; comments drafted in English or Kiswahili that a teacher edits and approves; publish to parents with SMS |
 | Messaging | Bulk SMS/WhatsApp by school, grade or stream with placeholders and cost shown first; notices; message log with spend; Africa's Talking delivery reports |
+| HR | Staff records (TSC, BOM, private) with KRA PIN, NSSF, SHIF, bank or M-Pesa details and contracts (expiry warnings); leave types and balances, staff self-service requests, approval by someone else |
+| Payroll | Monthly runs with PAYE, NSSF (Tier I/II), SHIF and the housing levy computed from dated, per-school overridable rates (NSSF year 4 from Feb 2026); allowances and deductions; payslips; approval by a second person posts to the ledger; salary and statutory payments recorded; bank/M-Pesa list, PAYE, NSSF, SHIF and levy CSVs. TSC staff are kept on record but not paid by the school |
+| Expenses | Suppliers with statements; LPOs and LSOs with approval and print; supplier bills (Dr expense or stores, Cr payables); payment vouchers prepared, approved by someone else, then paid by bank, cheque, M-Pesa, cash or petty cash; petty-cash float that cannot go negative; transfers between cash, bank and M-Pesa |
+| Budgets and reports | Budget per vote head per term with billed, collected, spent and overspend flags; income and expenditure statement; balance sheet; term-close pack with checklist, trial balance and statements; closing a term locks the books up to its last day (the director can reopen the latest close) |
+| Bank reconciliation | Import bank or M-Pesa statements (CSV/Excel, letterhead skipped, duplicates skipped); automatic matching by amount and date; manual match; post bank charges straight from a statement line; reconciliation summary |
+| Operations | Transport routes, stops, vehicles (insurance and inspection alerts), seat limits, manifests and route-wide SMS, with the route or stop fee billed on the invoice; dormitories and bed allocation that switch boarding fees on and off; library catalogue, loans, overdue SMS and fines billed to fees; stores at weighted average cost with receipts on credit or cash, issues to vote heads and stock counts; pocket-money wallets with tuck-shop spending, daily limits and a parent view |
 | Control | Roles (director, principal, deputy, bursar, teacher, staff, parent), per-school scoping on every query, audit log, full data export (ZIP of CSVs), multi-school switching, group view for directors |
 
 ## Not built yet
 
 These are from the master plan and are **not** in this codebase:
 
-- **Phase 3 back office:** HR and payroll (PAYE, SHIF, NSSF, Housing Levy), expenses and supplier payments, vouchers/LPOs/LSOs, budgets per vote head, transport, boarding, library and stores.
+- **Phase 3 gaps:** iTax/NSSF/SHA portal uploads are CSVs to upload by hand (no direct API filing); no bulk salary payment through M-Pesa B2C or bank APIs; parents cannot top up pocket money by M-Pesa yet (the bursar records deposits); no fixed-asset register or depreciation; transport has no live GPS or boarding-the-bus check-in.
 - **Phase 4:** LMS and online quizzes, reseller/agent portal.
 - **Timetable generator**, biometric devices, photo-to-marks.
 - **LLM features:** report comments and payment suggestions are rule-based (and work with no API key). The WhatsApp parent assistant and "ask the data" are not built.

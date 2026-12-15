@@ -96,3 +96,15 @@ def receipts(ctx: Ctx = Depends(require("parent"))):
 
 
 __all__ = ["router", "my_learner_ids"]
+
+
+@router.get("/children/{learner_id}/wallet")
+def child_wallet(learner_id: int, ctx: Ctx = Depends(require("parent"))):
+    from ..models import WalletTxn
+    from .ops import wallet_balance
+    l = _mine(ctx, learner_id)
+    txns = ctx.db.scalars(select(WalletTxn).where(WalletTxn.learner_id == l.id).order_by(WalletTxn.id.desc())
+                          .limit(30)).all()
+    return {"balance_cents": wallet_balance(ctx.db, l.id),
+            "txns": [{"kind": t.kind, "amount_cents": t.amount_cents, "txn_date": t.txn_date, "note": t.note}
+                     for t in txns]}

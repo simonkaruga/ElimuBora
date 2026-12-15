@@ -718,3 +718,370 @@ class PendingBill(Base):
     vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
     status: Mapped[str] = mapped_column(String(20), default="unpaid")  # unpaid | paid
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# =========================================================================== Phase 3: HR & payroll
+
+class StaffProfile(Base):
+    """An employee record. TSC teachers are kept for HR but paid by TSC, so payroll skips them."""
+
+    __tablename__ = "staff_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    staff_no: Mapped[str | None] = mapped_column(String(30))
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    employer: Mapped[str] = mapped_column(String(10), default="bom")  # tsc | bom | private
+    job_title: Mapped[str | None] = mapped_column(String(120))
+    department: Mapped[str | None] = mapped_column(String(80))
+    id_number: Mapped[str | None] = mapped_column(String(30))
+    kra_pin: Mapped[str | None] = mapped_column(String(20))
+    nssf_no: Mapped[str | None] = mapped_column(String(30))
+    shif_no: Mapped[str | None] = mapped_column(String(30))
+    tsc_no: Mapped[str | None] = mapped_column(String(30))
+    pay_method: Mapped[str] = mapped_column(String(10), default="bank")  # bank | mpesa | cash
+    bank_name: Mapped[str | None] = mapped_column(String(80))
+    bank_branch: Mapped[str | None] = mapped_column(String(80))
+    bank_account: Mapped[str | None] = mapped_column(String(40))
+    mpesa_phone: Mapped[str | None] = mapped_column(String(20))
+    basic_salary_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    contract_type: Mapped[str] = mapped_column(String(20), default="permanent")  # permanent|contract|casual|intern
+    contract_start: Mapped[date | None] = mapped_column(Date)
+    contract_end: Mapped[date | None] = mapped_column(Date)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    pay_items: Mapped[list[StaffPayItem]] = relationship(back_populates="staff", cascade="all, delete-orphan")
+
+
+class StaffPayItem(Base):
+    """A standing monthly allowance or deduction (house allowance, SACCO, salary advance)."""
+
+    __tablename__ = "staff_pay_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff_profiles.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # earning | deduction
+    name: Mapped[str] = mapped_column(String(80))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    taxable: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    staff: Mapped[StaffProfile] = relationship(back_populates="pay_items")
+
+
+class LeaveType(Base):
+    __tablename__ = "leave_types"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(60))
+    days_per_year: Mapped[int] = mapped_column(Integer, default=21)
+    is_paid: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class LeaveRequest(Base):
+    __tablename__ = "leave_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff_profiles.id", ondelete="CASCADE"), index=True)
+    leave_type_id: Mapped[int] = mapped_column(ForeignKey("leave_types.id"))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    days: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str | None] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending|approved|rejected|cancelled
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    staff: Mapped[StaffProfile] = relationship()
+    leave_type: Mapped[LeaveType] = relationship()
+
+
+class PayrollRun(Base):
+    __tablename__ = "payroll_runs"
+    __table_args__ = (UniqueConstraint("tenant_id", "period"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    period: Mapped[date] = mapped_column(Date)  # first day of the month
+    status: Mapped[str] = mapped_column(String(10), default="draft")  # draft | approved | paid
+    rates: Mapped[dict] = mapped_column(JSON, default=dict)  # snapshot of the statutory rates used
+    remittances: Mapped[dict] = mapped_column(JSON, default=dict)  # {"paye": {"date":..,"ref":..}, ...}
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    payslips: Mapped[list[Payslip]] = relationship(back_populates="run", cascade="all, delete-orphan")
+
+
+class Payslip(Base):
+    __tablename__ = "payslips"
+    __table_args__ = (UniqueConstraint("run_id", "staff_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    run_id: Mapped[int] = mapped_column(ForeignKey("payroll_runs.id", ondelete="CASCADE"), index=True)
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff_profiles.id"), index=True)
+    gross_cents: Mapped[int] = mapped_column(BigInteger)
+    taxable_cents: Mapped[int] = mapped_column(BigInteger)
+    paye_cents: Mapped[int] = mapped_column(BigInteger)
+    nssf_cents: Mapped[int] = mapped_column(BigInteger)
+    shif_cents: Mapped[int] = mapped_column(BigInteger)
+    ahl_cents: Mapped[int] = mapped_column(BigInteger)
+    other_deductions_cents: Mapped[int] = mapped_column(BigInteger)
+    net_cents: Mapped[int] = mapped_column(BigInteger)
+    employer_nssf_cents: Mapped[int] = mapped_column(BigInteger)
+    employer_ahl_cents: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSON)  # every line as printed on the payslip
+    run: Mapped[PayrollRun] = relationship(back_populates="payslips")
+    staff: Mapped[StaffProfile] = relationship()
+
+
+# =========================================================================== Phase 3: accounting
+
+class Supplier(Base):
+    __tablename__ = "suppliers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    email: Mapped[str | None] = mapped_column(String(200))
+    kra_pin: Mapped[str | None] = mapped_column(String(20))
+    address: Mapped[str | None] = mapped_column(String(300))
+    payment_details: Mapped[str | None] = mapped_column(String(300))  # bank account / paybill
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PurchaseOrder(Base):
+    """LPO (goods) or LSO (services). Approved before the supplier delivers; billed after."""
+
+    __tablename__ = "purchase_orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    number: Mapped[str] = mapped_column(String(30))
+    kind: Mapped[str] = mapped_column(String(3), default="lpo")  # lpo | lso
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"))
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    account_code: Mapped[str] = mapped_column(String(20))
+    order_date: Mapped[date] = mapped_column(Date)
+    lines: Mapped[list] = mapped_column(JSON, default=list)  # [{description, qty, unit_cents}]
+    total_cents: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(12), default="draft")  # draft|approved|billed|cancelled
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    supplier: Mapped[Supplier] = relationship()
+
+
+class SupplierBill(Base):
+    """What the school owes a supplier: Dr expense (or stores), Cr accounts payable."""
+
+    __tablename__ = "supplier_bills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    number: Mapped[str] = mapped_column(String(30))
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"))
+    po_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_orders.id"))
+    supplier_ref: Mapped[str | None] = mapped_column(String(60))
+    description: Mapped[str] = mapped_column(String(300))
+    account_code: Mapped[str] = mapped_column(String(20))
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    bill_date: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date | None] = mapped_column(Date)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    paid_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="unpaid")  # unpaid | part_paid | paid | void
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    supplier: Mapped[Supplier] = relationship()
+
+
+class PaymentVoucher(Base):
+    """Every shilling out goes through a voucher: prepared, approved by someone else, then paid."""
+
+    __tablename__ = "payment_vouchers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    number: Mapped[str] = mapped_column(String(30))
+    payee: Mapped[str] = mapped_column(String(200))
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"))
+    bill_id: Mapped[int | None] = mapped_column(ForeignKey("supplier_bills.id"))
+    description: Mapped[str] = mapped_column(String(300))
+    account_code: Mapped[str | None] = mapped_column(String(20))  # expense account when not paying a bill
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    method: Mapped[str] = mapped_column(String(12), default="bank")  # bank|cheque|mpesa|cash|petty_cash
+    reference: Mapped[str | None] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(12), default="prepared")  # prepared|approved|paid|cancelled
+    prepared_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    paid_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    paid_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Budget(Base):
+    __tablename__ = "budgets"
+    __table_args__ = (UniqueConstraint("tenant_id", "term_id", "vote_head_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    vote_head_id: Mapped[int] = mapped_column(ForeignKey("vote_heads.id", ondelete="CASCADE"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+
+
+class BankStatementLine(Base):
+    __tablename__ = "bank_statement_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    account_code: Mapped[str] = mapped_column(String(20), default="1020")
+    txn_date: Mapped[date] = mapped_column(Date, index=True)
+    description: Mapped[str] = mapped_column(String(300))
+    reference: Mapped[str | None] = mapped_column(String(80))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)  # money in is positive, money out negative
+    journal_line_id: Mapped[int | None] = mapped_column(ForeignKey("journal_lines.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(10), default="unmatched")  # unmatched | matched | ignored
+    batch: Mapped[str | None] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# =========================================================================== Phase 3: operations
+
+class Vehicle(Base):
+    __tablename__ = "vehicles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    reg_no: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str | None] = mapped_column(String(80))
+    capacity: Mapped[int] = mapped_column(Integer, default=33)
+    driver_name: Mapped[str | None] = mapped_column(String(120))
+    driver_phone: Mapped[str | None] = mapped_column(String(20))
+    insurance_expiry: Mapped[date | None] = mapped_column(Date)
+    inspection_expiry: Mapped[date | None] = mapped_column(Date)
+
+
+class Route(Base):
+    __tablename__ = "routes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    vehicle_id: Mapped[int | None] = mapped_column(ForeignKey("vehicles.id", ondelete="SET NULL"))
+    term_fee_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    stops: Mapped[list[RouteStop]] = relationship(back_populates="route", cascade="all, delete-orphan",
+                                                  order_by="RouteStop.sequence")
+    vehicle: Mapped[Vehicle | None] = relationship()
+
+
+class RouteStop(Base):
+    __tablename__ = "route_stops"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    route_id: Mapped[int] = mapped_column(ForeignKey("routes.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    sequence: Mapped[int] = mapped_column(Integer, default=1)
+    pickup_time: Mapped[str | None] = mapped_column(String(10))
+    fee_cents: Mapped[int | None] = mapped_column(BigInteger)  # overrides the route fee when set
+    route: Mapped[Route] = relationship(back_populates="stops")
+
+
+class LearnerRoute(Base):
+    __tablename__ = "learner_routes"
+    __table_args__ = (UniqueConstraint("learner_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"))
+    route_id: Mapped[int] = mapped_column(ForeignKey("routes.id", ondelete="CASCADE"), index=True)
+    stop_id: Mapped[int | None] = mapped_column(ForeignKey("route_stops.id", ondelete="SET NULL"))
+    direction: Mapped[str] = mapped_column(String(10), default="both")  # both | morning | evening
+
+
+class Dormitory(Base):
+    __tablename__ = "dormitories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(80))
+    gender: Mapped[str | None] = mapped_column(String(10))
+    capacity: Mapped[int] = mapped_column(Integer, default=40)
+    patron: Mapped[str | None] = mapped_column(String(120))
+
+
+class BedAllocation(Base):
+    __tablename__ = "bed_allocations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    dormitory_id: Mapped[int] = mapped_column(ForeignKey("dormitories.id", ondelete="CASCADE"), index=True)
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    bed_no: Mapped[str | None] = mapped_column(String(10))
+    from_date: Mapped[date] = mapped_column(Date)
+    to_date: Mapped[date | None] = mapped_column(Date)
+
+
+class Book(Base):
+    __tablename__ = "books"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    title: Mapped[str] = mapped_column(String(250))
+    author: Mapped[str | None] = mapped_column(String(200))
+    isbn: Mapped[str | None] = mapped_column(String(20), index=True)
+    category: Mapped[str | None] = mapped_column(String(60))
+    copies: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class Loan(Base):
+    __tablename__ = "loans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    book_id: Mapped[int] = mapped_column(ForeignKey("books.id", ondelete="CASCADE"), index=True)
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    borrower_name: Mapped[str] = mapped_column(String(200))
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    returned_on: Mapped[date | None] = mapped_column(Date)
+    fine_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    fine_invoice_id: Mapped[int | None] = mapped_column(ForeignKey("invoices.id"))
+    book: Mapped[Book] = relationship()
+
+
+class StockItem(Base):
+    __tablename__ = "stock_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    unit: Mapped[str] = mapped_column(String(20), default="pcs")
+    category: Mapped[str | None] = mapped_column(String(60))
+    expense_account: Mapped[str] = mapped_column(String(20), default="5100")  # charged when issued
+    reorder_level: Mapped[float] = mapped_column(Float, default=0)
+    qty_on_hand: Mapped[float] = mapped_column(Float, default=0)
+    value_cents: Mapped[int] = mapped_column(BigInteger, default=0)  # weighted-average cost x qty
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class StockMovement(Base):
+    __tablename__ = "stock_movements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    item_id: Mapped[int] = mapped_column(ForeignKey("stock_items.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # receive | issue | adjust
+    qty: Mapped[float] = mapped_column(Float)  # signed: + in, - out
+    value_cents: Mapped[int] = mapped_column(BigInteger)  # signed
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"))
+    bill_id: Mapped[int | None] = mapped_column(ForeignKey("supplier_bills.id"))
+    issued_to: Mapped[str | None] = mapped_column(String(120))
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    move_date: Mapped[date] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class WalletTxn(Base):
+    """Pocket money held for a learner. The school owes it back, so it sits in a liability account."""
+
+    __tablename__ = "wallet_txns"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # deposit | spend | withdraw
+    amount_cents: Mapped[int] = mapped_column(BigInteger)  # signed: deposits +, spend/withdraw -
+    method: Mapped[str | None] = mapped_column(String(12))
+    reference: Mapped[str | None] = mapped_column(String(60))
+    note: Mapped[str | None] = mapped_column(String(200))
+    txn_date: Mapped[date] = mapped_column(Date)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

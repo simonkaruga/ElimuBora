@@ -54,7 +54,8 @@ export default function ParentApp() {
 }
 
 function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
-  const [tab, setTab] = useState<"fees" | "results" | "attendance">("fees");
+  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet">("fees");
+  const [wallet, setWallet] = useState<Json | null>(null);
   const [st, setSt] = useState<Json | null>(null);
   const [cards, setCards] = useState<Json[] | null>(null);
   const [att, setAtt] = useState<Json[] | null>(null);
@@ -62,12 +63,13 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
     cachedGet(`/parent/children/${child.id}/statement`).then((r) => setSt(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/report-cards`).then((r) => setCards(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
+    cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
   }, [child.id]);
   return (
     <div className="stack">
       <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
       <Card><strong style={{ fontSize: 16 }}>{child.name}</strong><div className="muted small">{child.grade} {child.stream}</div></Card>
-      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["attendance", "Attendance"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["attendance", "Attendance"], ["wallet", "Pocket money"]]} />
       {tab === "fees" && (st ? (
         <Card pad={false}>
           <table><tbody>{[...st.entries].reverse().map((e: Json) => (
@@ -81,6 +83,14 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
       {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" />) : <Empty>Loading…</Empty>)}
       {tab === "attendance" && (att ? (
         <Card pad={false}>{att.length === 0 ? <Empty>No attendance yet.</Empty> : <table><tbody>{att.map((a) => <tr key={a.day}><td>{date(a.day)}</td><td><Status s={a.status} /></td></tr>)}</tbody></table>}</Card>
+      ) : <Empty>Loading…</Empty>)}
+      {tab === "wallet" && (wallet ? (
+        <Card pad={false} title={`Pocket money balance: ${kes(wallet.balance_cents)}`}>
+          {wallet.txns.length === 0 ? <Empty>No pocket money held at school.</Empty> : <table><tbody>{wallet.txns.map((t: Json, i: number) => (
+            <tr key={i}><td><div>{t.kind === "deposit" ? "Deposit" : t.kind === "spend" ? "Tuck shop" : "Cash given"}</div><div className="muted small">{date(t.txn_date)} {t.note || ""}</div></td>
+              <td className={`num ${t.amount_cents < 0 ? "owe" : "credit"}`}>{kes(t.amount_cents)}</td></tr>
+          ))}</tbody></table>}
+        </Card>
       ) : <Empty>Loading…</Empty>)}
     </div>
   );

@@ -30,14 +30,35 @@ def create_invoice(db: Session, tenant_id: int, learner_id: int, lines: list[tup
     return inv
 
 
+def _route_fee(db: Session, learner_id: int) -> int | None:
+    from ..models import LearnerRoute, Route, RouteStop
+    lr = db.scalar(select(LearnerRoute).where(LearnerRoute.learner_id == learner_id))
+    if lr is None:
+        return None
+    stop = db.get(RouteStop, lr.stop_id) if lr.stop_id else None
+    if stop is not None and stop.fee_cents is not None:
+        return stop.fee_cents
+    route = db.get(Route, lr.route_id)
+    return route.term_fee_cents or None
+
+
 def term_lines(db: Session, learner: Learner, structure: FeeStructure, term_id: int) -> list[tuple]:
     optional = set(db.scalars(select(LearnerOptionalItem.vote_head_id).where(
         LearnerOptionalItem.learner_id == learner.id)))
     lines = []
+    transport_fee = _route_fee(db, learner.id)
     for item in structure.items:
         if item.vote_head.is_optional and item.vote_head_id not in optional:
             continue
-        lines.append((item.vote_head_id, item.vote_head.name, item.amount_cents))
+        amount = item.amount_cents
+        if item.vote_head.code == "TRN" and transport_fee is not None:
+            amount = transport_fee  # the learner's route/stop decides the transport charge
+        lines.append((item.vote_head_id, item.vote_head.name, amount))
+    if transport_fee and not any(i.vote_head.code == "TRN" for i in structure.items):
+        from ..models import VoteHead
+        trn = db.scalar(select(VoteHead).where(VoteHead.tenant_id == learner.tenant_id, VoteHead.code == "TRN"))
+        if trn is not None:
+            lines.append((trn.id, trn.name, transport_fee))
     gross = sum(a for _, _, a in lines)
     discounts = db.scalars(select(Discount).where(
         Discount.learner_id == learner.id, Discount.is_active,

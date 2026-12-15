@@ -55,6 +55,8 @@ const STATUS_TONE: Record<string, "green" | "amber" | "red" | "blue"> = {
   failed: "red", queued: "amber", active: "green", fulfilled: "green", overdue: "red", cancelled: "red", pending: "amber",
   success: "green", approved: "green", draft: "amber", present: "green", absent: "red", late: "amber", excused: "blue",
   completed: "green", unpaid: "amber", paid: "green", transferred: "amber", left: "red", alumni: "blue",
+  prepared: "amber", billed: "blue", part_paid: "amber", ignored: "blue", rejected: "red", receive: "green", issue: "blue",
+  adjust: "amber", deposit: "green", spend: "blue", withdraw: "amber", tsc: "blue", bom: "green", private: "green",
 };
 
 export function Status({ s }: { s: string }) {
@@ -178,4 +180,23 @@ export function Meter({ pct, tone }: { pct: number | null | undefined; tone?: "a
       <i style={{ width: `${Math.max(0, Math.min(100, pct || 0))}%` }} />
     </div>
   );
+}
+
+/** Form state for simple flat forms: [values, bind(name) for inputs, set(values), reset]. */
+export function useForm<T extends Record<string, Json>>(initial: T) {
+  const [f, setF] = useState<T>(initial);
+  const bind = (k: keyof T) => ({
+    value: String(f[k] ?? ""),
+    onChange: (e: { target: { value: string; type?: string; checked?: boolean } }) =>
+      setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value })),
+  });
+  return { f, setF, bind, reset: () => setF(initial) };
+}
+
+export const total = (rows: Json[] | null | undefined, key: string) => (rows || []).reduce((s, r) => s + (r[key] || 0), 0);
+
+/** Account picker for expense accounts (5xxx). */
+export function useExpenseAccounts() {
+  const { data } = useApi<Json[]>("/accounting/accounts");
+  return (data || []).filter((a) => a.type === "expense");
 }

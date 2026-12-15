@@ -7,21 +7,34 @@ import Arrears from "./pages/Arrears";
 import Assessment from "./pages/Assessment";
 import Attendance from "./pages/Attendance";
 import Audit from "./pages/Audit";
+import BankRec from "./pages/BankRec";
+import Boarding from "./pages/Boarding";
 import Books from "./pages/Books";
 import Capitation from "./pages/Capitation";
 import Dashboard from "./pages/Dashboard";
 import Exams from "./pages/Exams";
+import Expenses from "./pages/Expenses";
 import Fees from "./pages/Fees";
 import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
+import Library from "./pages/Library";
 import Login from "./pages/Login";
 import Messages from "./pages/Messages";
+import MyHR from "./pages/MyHR";
 import ParentApp from "./pages/Parent";
 import Payments from "./pages/Payments";
+import Payroll from "./pages/Payroll";
+import PocketMoney from "./pages/PocketMoney";
 import Receipt from "./pages/Receipt";
 import ReportCards from "./pages/ReportCards";
+import Reports from "./pages/Reports";
 import Setup from "./pages/Setup";
+import Staff from "./pages/Staff";
+import Stores from "./pages/Stores";
+import Transport from "./pages/Transport";
+
+const OPS = ["director", "principal", "deputy", "bursar", "staff"];
 
 type NavItem = { to: string; label: string; roles?: string[]; badge?: number };
 
@@ -61,19 +74,36 @@ function Shell() {
   if (!me) return null;
   const groups: [string, NavItem[]][] = [
     ["", [{ to: "/", label: "Dashboard" }]],
-    ["People", [{ to: "/learners", label: "Learners" }]],
-    ["Money", [
+    ["People", [
+      { to: "/learners", label: "Learners" },
+      { to: "/staff", label: "Staff & leave", roles: [...FINANCE, "deputy"] },
+      { to: "/me", label: "My HR" },
+    ]],
+    ["Money in", [
       { to: "/payments", label: "Payments", roles: FINANCE, badge: unmatched },
       { to: "/fees", label: "Fees & invoices", roles: FINANCE },
       { to: "/arrears", label: "Arrears", roles: FINANCE },
-      { to: "/books", label: "Books", roles: FINANCE },
       { to: "/capitation", label: "Capitation & cash flow", roles: [...FINANCE, "deputy"] },
+    ]],
+    ["Money out & books", [
+      { to: "/expenses", label: "Expenses & vouchers", roles: FINANCE },
+      { to: "/payroll", label: "Payroll", roles: FINANCE },
+      { to: "/bank", label: "Bank reconciliation", roles: FINANCE },
+      { to: "/books", label: "Ledgers", roles: FINANCE },
+      { to: "/reports", label: "Reports & term close", roles: FINANCE },
     ]],
     ["Academics", [
       { to: "/attendance", label: "Attendance" },
       { to: "/assessment", label: "CBE assessment" },
       { to: "/exams", label: "Exams & analysis" },
       { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
+    ]],
+    ["Operations", [
+      { to: "/transport", label: "Transport" },
+      { to: "/boarding", label: "Boarding" },
+      { to: "/library", label: "Library" },
+      { to: "/stores", label: "Stores", roles: OPS },
+      { to: "/pocket-money", label: "Pocket money", roles: OPS },
     ]],
     ["School", [
       { to: "/messages", label: "Messages" },
@@ -154,6 +184,17 @@ function Shell() {
             <Route path="/kemis" element={<Kemis />} />
             <Route path="/setup" element={<Setup />} />
             <Route path="/audit" element={<Audit />} />
+            <Route path="/staff" element={<Staff />} />
+            <Route path="/me" element={<MyHR />} />
+            <Route path="/payroll" element={<Payroll />} />
+            <Route path="/expenses" element={<Expenses />} />
+            <Route path="/bank" element={<BankRec />} />
+            <Route path="/reports" element={<Reports />} />
+            <Route path="/transport" element={<Transport />} />
+            <Route path="/boarding" element={<Boarding />} />
+            <Route path="/library" element={<Library />} />
+            <Route path="/stores" element={<Stores />} />
+            <Route path="/pocket-money" element={<PocketMoney />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
         </main>
