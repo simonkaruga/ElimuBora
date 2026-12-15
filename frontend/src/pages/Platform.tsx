@@ -63,16 +63,17 @@ function usePapi<T = Json>(path: string) {
 
 // ------------------------------------------------------------------ admin
 
-type ATab = "overview" | "schools" | "invoices" | "agents" | "commissions";
+type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions";
 
 function Admin() {
   const [tab, setTab] = useState<ATab>("overview");
   return (
     <div className="stack">
-      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["agents", "Agents"], ["commissions", "Commissions"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"]]} />
       {tab === "overview" && <Overview />}
       {tab === "schools" && <Schools />}
       {tab === "invoices" && <Invoices />}
+      {tab === "payments" && <Payments />}
       {tab === "agents" && <Agents />}
       {tab === "commissions" && <Commissions />}
     </div>
@@ -95,6 +96,7 @@ function Overview() {
         <Stat k="Agent commission due" v={kes(data.commissions_due_cents)} />
         <Stat k="Active agents" v={data.agents} />
       </div>
+      {data.unmatched_payments > 0 && <Alert tone="warn">{data.unmatched_payments} payment(s) to ElimuBora's paybill match no school. Open Payments to assign them.</Alert>}
     </div>
   );
 }
@@ -103,18 +105,26 @@ function Schools() {
   const { data, reload } = usePapi<Json[]>("/schools");
   const { run } = useAction();
   const patch = (id: number, body: Json) => run(() => papi(`/schools/${id}`, { method: "PATCH", body }), "Saved").then(reload);
+  const trial = (s: Json) => {
+    const d = prompt(`${s.name}: last day of the free trial (YYYY-MM-DD). Leave blank to end it now.`, s.trial_ends_on || "");
+    if (d === null) return;
+    if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return toast("Use the form YYYY-MM-DD", true);
+    patch(s.id, { trial_ends_on: d || null });
+  };
   return (
     <Card pad={false} title={data ? `${data.length} schools` : "Schools"}>
       {!data ? <Loading /> : <div className="table-wrap"><table>
-        <thead><tr><th>School</th><th>Agent</th><th className="num">Learners</th><th className="num">Per term</th><th className="num">Unpaid</th><th>Plan</th><th>Status</th></tr></thead>
+        <thead><tr><th>School</th><th>Agent</th><th className="num">Learners</th><th className="num">Per term</th><th className="num">Unpaid</th><th>Plan</th><th>Billing</th><th>Account</th></tr></thead>
         <tbody>{data.map((s) => (
           <tr key={s.id}>
             <td><strong>{s.name}</strong><div className="muted small">{s.county || "—"} · since {date(s.signed_on)}</div></td>
             <td>{s.agent || <span className="muted">self-serve</span>}</td>
             <td className="num">{s.learners}</td><td className="num">{kes(s.term_value_cents)}</td>
             <td className="num">{s.unpaid_cents ? <span className="owe">{kes(s.unpaid_cents)}</span> : "—"}</td>
-            <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 0 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select></td>
-            <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 0 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select></td>
+            <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 118 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select>{s.pending_plan && <div className="muted small">{s.pending_plan} next term</div>}</td>
+            <td><Status s={s.billing_status} />{s.trial_ends_on && <div className="muted small">to {date(s.trial_ends_on)}</div>}
+              <button className="btn sm ghost" onClick={() => trial(s)}>{s.trial_ends_on ? "Change trial" : "Give a trial"}</button></td>
+            <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 118 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select></td>
           </tr>))}</tbody></table></div>}
     </Card>
   );
@@ -126,28 +136,65 @@ function Invoices() {
   const [paying, setPaying] = useState<Json | null>(null);
   const [ref, setRef] = useState("");
   const { busy, run } = useAction();
-  const generate = () => run(() => papi("/invoices/generate", { method: "POST" }), (r) => r.issued ? `${r.issued} invoices issued, ${kes(r.amount_cents)}` : "Every paying school is already billed for this period").then(reload);
+  const generate = () => run(() => papi("/invoices/generate", { method: "POST" }), (r) => r.issued ? `${r.issued} invoices issued, ${kes(r.amount_cents)}` : "Every school on a paid plan is already billed, or still on trial").then(reload);
   const paid = () => run(() => papi(`/invoices/${paying!.id}/paid`, { body: { reference: ref || null } }), (r) => r.commission_cents ? `Paid; agent earns ${kes(r.commission_cents)}` : "Marked paid").then((r) => { if (r) { setPaying(null); setRef(""); reload(); } });
   const voidIt = (i: Json) => confirm(`Void ${i.number}?`) && run(() => papi(`/invoices/${i.id}/void`, { method: "POST" }), "Voided").then(reload);
   return (
     <Card pad={false} title="Subscription invoices" actions={<>
       <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All</option><option value="unpaid">Unpaid</option><option value="paid">Paid</option><option value="void">Void</option></select>
       <button className="btn primary sm" disabled={busy} onClick={generate}>Bill this term</button></>}>
-      {!data ? <Loading /> : data.length === 0 ? <Empty>No invoices yet. "Bill this term" charges each school its active learners × plan price, once per term.</Empty> : (
+      {!data ? <Loading /> : data.length === 0 ? <Empty>No invoices yet. "Bill this term" charges each school its active learners × plan price, once per term. The worker also does this every hour.</Empty> : (
         <div className="table-wrap"><table>
           <thead><tr><th>Invoice</th><th>School</th><th>Period</th><th className="num">Learners × rate</th><th className="num">Amount</th><th>Due</th><th>Status</th><th></th></tr></thead>
           <tbody>{data.map((i) => (
             <tr key={i.id}>
-              <td>{i.number}</td><td>{i.school}</td><td>{i.period} <span className="muted small">{i.plan}</span></td>
-              <td className="num">{i.learners} × {kes(i.rate_cents)}</td><td className="num"><strong>{kes(i.amount_cents)}</strong></td>
+              <td>{i.number}</td><td>{i.school}</td><td>{i.period} <span className="muted small">{i.kind === "term" ? i.plan : `upgrade to ${i.plan}`}</span></td>
+              <td className="num">{i.learners} × {kes(i.rate_cents)}</td><td className="num"><strong>{kes(i.amount_cents)}</strong>{i.status === "unpaid" && i.paid_cents > 0 && <div className="muted small">{kes(i.left_cents)} left</div>}</td>
               <td>{date(i.due_on)} {i.overdue && <Badge tone="red">overdue</Badge>}</td><td><Status s={i.status} />{i.reference && <div className="muted small">{i.reference}</div>}</td>
               <td className="num">{i.status === "unpaid" && <div className="toolbar" style={{ justifyContent: "flex-end" }}><button className="btn sm primary" onClick={() => setPaying(i)}>Paid</button><button className="btn sm ghost" onClick={() => voidIt(i)}>Void</button></div>}</td>
             </tr>))}</tbody></table></div>
       )}
       {paying && <Modal title={`Record payment: ${paying.number}`} onClose={() => setPaying(null)} footer={<button className="btn primary" disabled={busy} onClick={paid}>Mark paid</button>}>
-        <div className="form"><div>{paying.school}: <strong>{kes(paying.amount_cents)}</strong></div><Field label="M-Pesa or bank reference"><input autoFocus value={ref} onChange={(e) => setRef(e.target.value)} /></Field></div>
+        <div className="form"><div>{paying.school}: <strong>{kes(paying.left_cents)}</strong></div><Field label="M-Pesa or bank reference"><input autoFocus value={ref} onChange={(e) => setRef(e.target.value)} /></Field></div>
       </Modal>}
     </Card>
+  );
+}
+
+function Payments() {
+  const { data, reload } = usePapi<Json[]>("/payments");
+  const { data: schools } = usePapi<Json[]>("/schools");
+  const [f, setF] = useState({ tenant_id: "", amount: "", method: "bank", reference: "" });
+  const { busy, run } = useAction();
+  const assign = (p: Json, tenant: string) => {
+    const s = schools!.find((x) => x.id === Number(tenant));
+    if (s && confirm(`Give ${kes(p.amount_cents)} (${p.reference}) to ${s.name}?`)) run(() => papi(`/payments/${p.id}/assign`, { body: { tenant_id: s.id } }), "Assigned").then(reload);
+  };
+  const add = () => run(() => papi("/payments", { body: { tenant_id: Number(f.tenant_id), amount_cents: Math.round(Number(f.amount) * 100), method: f.method, reference: f.reference || null } }), (r) => r.unapplied_cents ? `Recorded; ${kes(r.unapplied_cents)} kept as credit` : "Recorded").then((r) => { if (r) { setF({ tenant_id: "", amount: "", method: "bank", reference: "" }); reload(); } });
+  const options = schools?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>);
+  return (
+    <div className="stack">
+      <Card title="Record a payment" actions={<button className="btn sm" disabled={busy} onClick={() => run(() => papi("/register-urls", { method: "POST" }), (r) => r.simulated ? "Demo mode: nothing to register" : r.ResponseDescription || r.errorMessage || "Sent to Safaricom")}>Register paybill callbacks</button>}>
+        <div className="form cols">
+          <Field label="School"><select value={f.tenant_id} onChange={(e) => setF({ ...f, tenant_id: e.target.value })}><option value="">—</option>{options}</select></Field>
+          <Field label="Amount (KES)" hint="Clears the oldest invoices first; the rest is credit"><input inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Field label="Paid by"><select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}><option value="bank">Bank</option><option value="mpesa">M-Pesa</option><option value="manual">Other</option></select></Field>
+          <Field label="Reference"><input value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
+        </div>
+        <button className="btn primary" style={{ marginTop: 12 }} disabled={busy || !f.tenant_id || !(Number(f.amount) >= 1)} onClick={add}>Record payment</button>
+      </Card>
+      <Card pad={false} title="Payments from schools">
+        {!data ? <Loading /> : data.length === 0 ? <Empty>No payments yet. M-Pesa payments to ElimuBora's paybill appear here by themselves.</Empty> : (
+          <div className="table-wrap"><table><thead><tr><th>Received</th><th>School</th><th>Reference</th><th>Account entered</th><th className="num">Amount</th><th className="num">Credit left</th></tr></thead>
+            <tbody>{data.map((p) => (
+              <tr key={p.id}><td>{date(p.received_at)}</td>
+                <td>{p.school || <select value="" disabled={busy} onChange={(e) => assign(p, e.target.value)}><option value="">Unmatched: choose school…</option>{options}</select>}</td>
+                <td>{p.reference || "—"}<div className="muted small">{p.method} {p.payer_name} {p.phone}</div></td><td>{p.bill_ref || "—"}</td>
+                <td className="num"><strong>{kes(p.amount_cents)}</strong></td><td className="num">{p.unapplied_cents ? kes(p.unapplied_cents) : "—"}</td></tr>
+            ))}</tbody></table></div>
+        )}
+      </Card>
+    </div>
   );
 }
 

@@ -14,7 +14,7 @@ from ..deps import ACADEMIC, STAFF, Ctx, require
 from ..models import (Assignment, Grade, Learner, LearnerAccount, LmsResource, Membership, Quiz, QuizAttempt,
                       QuizQuestion, Stream, Subject, Submission, Tenant, User)
 from ..security import hash_otp, make_token
-from ..services import messaging
+from ..services import billing, messaging
 from ..util import audit, now
 from .auth import _lifetime, _membership_out
 from .parent import my_learner_ids
@@ -127,6 +127,8 @@ def learner_login(body: LearnerLoginIn, db: Session = Depends(get_db)):
         acct.failed_attempts += 1
         db.commit()
         raise HTTPException(401, "Wrong school code, admission number or PIN")
+    if not billing.allows(tenant, "learning"):
+        raise HTTPException(402, "Your school's plan does not include online learning. Ask your teacher.")
     acct.failed_attempts = 0
     m = db.scalar(select(Membership).where(Membership.user_id == acct.user_id, Membership.tenant_id == tenant.id,
                                            Membership.role == "learner"))

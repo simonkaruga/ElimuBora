@@ -3,7 +3,7 @@
 Platform tokens carry scope=platform and never open a school. Agents see only a summary of the schools they
 brought in (name, plan, learner count, what was billed): never learner, parent or money records."""
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -11,29 +11,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..db import get_db
 from ..deps import Ctx, _payload, _user, bearer, require
-from ..models import (AgentCommission, AgentLead, AgentSchool, Learner, PlatformInvoice, PlatformUser, Tenant, Term,
-                      User)
+from ..models import (AgentCommission, AgentLead, AgentSchool, Learner, PlatformInvoice, PlatformPayment, PlatformStkRequest,
+                      PlatformUser, Tenant, User)
 from ..security import hash_password, make_token, verify_password
+from ..services import billing, mpesa
+from ..services.billing import COMMISSION_DAYS, PLANS, active_learners
 from ..util import audit, kes, normalize_phone, now
 from .auth import SignupIn, create_school
 
 router = APIRouter(prefix="/api/platform", tags=["platform"])
 school_router = APIRouter(prefix="/api/subscription", tags=["platform"])
-
-PLANS = {
-    "free": {"name": "Free", "rate_cents": 0,
-             "summary": "Learner records, attendance, CBE and 8-4-4 report cards, parent app (view only)"},
-    "core": {"name": "Core", "rate_cents": 3500,
-             "summary": "Free plus fees, M-Pesa, bank and eCitizen matching, STK push, arrears engine, exams and "
-                        "analytics, SMS and WhatsApp"},
-    "complete": {"name": "Complete", "rate_cents": 6000,
-                 "summary": "Core plus accounting, payroll, capitation and vote heads, KEMIS register, transport, "
-                            "boarding, stores, multi-branch"},
-}
-COMMISSION_DAYS = 365  # agents earn on invoices issued in a school's first year
-DUE_DAYS = 30
 
 
 # ----------------------------------------------------------------------------------------------- auth
@@ -81,61 +71,12 @@ def me(who=Depends(platform_user())):
 
 # ----------------------------------------------------------------------------------------------- billing
 
-def active_learners(db: Session, tenant_id: int) -> int:
-    return int(db.scalar(select(func.count()).where(Learner.tenant_id == tenant_id, Learner.status == "active"))
-               or 0)
-
-
-def school_period(db: Session, tenant_id: int, on: date) -> str:
-    """The billing period a school is in: its current term (e.g. 2027-T1), or the calendar quarter."""
-    t = db.scalar(select(Term).where(Term.tenant_id == tenant_id, Term.is_current))
-    if t:
-        return f"{t.start_date.year}-T{t.number}"
-    return f"{on.year}-Q{(on.month - 1) // 3 + 1}"
-
-
-def issue_invoice(db: Session, tenant: Tenant, on: date | None = None) -> PlatformInvoice | None:
-    """Bill a school for this period: active learners x plan price. Idempotent per school and period."""
-    on = on or date.today()
-    plan = PLANS.get(tenant.plan) or PLANS["core"]
-    if plan["rate_cents"] == 0 or (tenant.settings or {}).get("platform_status") == "suspended":
-        return None
-    period = school_period(db, tenant.id, on)
-    if db.scalar(select(PlatformInvoice.id).where(PlatformInvoice.tenant_id == tenant.id,
-                                                  PlatformInvoice.period == period)):
-        return None
-    learners = active_learners(db, tenant.id)
-    if learners == 0:
-        return None
-    seq = int(db.scalar(select(func.count()).select_from(PlatformInvoice)) or 0) + 1
-    inv = PlatformInvoice(tenant_id=tenant.id, number=f"EB-{on.year}-{seq:05d}", period=period, plan=tenant.plan,
-                          learners=learners, rate_cents=plan["rate_cents"], amount_cents=learners * plan["rate_cents"],
-                          issued_on=on, due_on=on + timedelta(days=DUE_DAYS))
-    db.add(inv)
-    db.flush()
-    return inv
-
-
-def mark_paid(db: Session, inv: PlatformInvoice, paid_on: date, reference: str | None) -> AgentCommission | None:
-    if inv.status != "unpaid":
-        raise HTTPException(409, f"Invoice is {inv.status}")
-    inv.status, inv.paid_on, inv.reference = "paid", paid_on, reference
-    link = db.scalar(select(AgentSchool).where(AgentSchool.tenant_id == inv.tenant_id))
-    if link is None or inv.issued_on > link.signed_on + timedelta(days=COMMISSION_DAYS):
-        return None
-    agent = db.get(PlatformUser, link.agent_id)
-    c = AgentCommission(agent_id=agent.id, tenant_id=inv.tenant_id, invoice_id=inv.id,
-                        amount_cents=round(inv.amount_cents * agent.commission_pct / 100))
-    db.add(c)
-    db.flush()
-    return c
-
-
 def _invoice(inv: PlatformInvoice, school: str | None = None) -> dict:
     return {"id": inv.id, "number": inv.number, "tenant_id": inv.tenant_id, "school": school, "period": inv.period,
             "plan": inv.plan, "learners": inv.learners, "rate_cents": inv.rate_cents, "amount_cents": inv.amount_cents,
             "issued_on": inv.issued_on, "due_on": inv.due_on, "status": inv.status, "paid_on": inv.paid_on,
-            "reference": inv.reference, "overdue": inv.status == "unpaid" and inv.due_on < date.today()}
+            "reference": inv.reference, "kind": inv.kind, "paid_cents": inv.paid_cents,
+            "left_cents": inv.amount_cents - inv.paid_cents if inv.status == "unpaid" else 0, "overdue": inv.status == "unpaid" and inv.due_on < date.today()}
 
 
 # ----------------------------------------------------------------------------------------------- admin
@@ -152,7 +93,7 @@ def overview(who=Depends(platform_user("admin"))):
     churned = [t for t in tenants if (t.settings or {}).get("platform_status") == "churned"]
     paying = len(paid_by)
     by_plan = {p: sum(1 for t in tenants if t.plan == p) for p in PLANS}
-    unpaid = int(db.scalar(select(func.coalesce(func.sum(PlatformInvoice.amount_cents), 0))
+    unpaid = int(db.scalar(select(func.coalesce(func.sum(PlatformInvoice.amount_cents - PlatformInvoice.paid_cents), 0))
                            .where(PlatformInvoice.status == "unpaid")) or 0)
     collected = int(db.scalar(select(func.coalesce(func.sum(PlatformInvoice.amount_cents), 0))
                               .where(PlatformInvoice.status == "paid", PlatformInvoice.paid_on >= year_ago)) or 0)
@@ -161,6 +102,8 @@ def overview(who=Depends(platform_user("admin"))):
     return {"schools": len(tenants), "learners": int(sum(learners.values())), "paying_schools": paying,
             "by_plan": by_plan, "churned": len(churned),
             "churn_pct": round(100 * len(churned) / (paying + len(churned)), 1) if paying + len(churned) else 0.0,
+            "unmatched_payments": int(db.scalar(select(func.count()).select_from(PlatformPayment)
+                                                .where(PlatformPayment.tenant_id.is_(None))) or 0),
             "unpaid_cents": unpaid, "collected_12m_cents": collected, "commissions_due_cents": due_comm,
             "gate": {"paying_target": 20, "churn_target_pct": 2.0},
             "agents": int(db.scalar(select(func.count()).where(PlatformUser.role == "agent",
@@ -174,16 +117,16 @@ def schools(who=Depends(platform_user("admin"))):
                                .group_by(Learner.tenant_id)).all())
     agents = {a.tenant_id: a for a in db.scalars(select(AgentSchool))}
     codes = {p.id: p.agent_code for p in db.scalars(select(PlatformUser))}
-    owed = dict(db.execute(select(PlatformInvoice.tenant_id, func.sum(PlatformInvoice.amount_cents))
-                           .where(PlatformInvoice.status == "unpaid").group_by(PlatformInvoice.tenant_id)).all())
     out = []
     for t in db.scalars(select(Tenant).order_by(Tenant.created_at.desc())):
         a = agents.get(t.id)
         n = int(learners.get(t.id, 0))
+        st = billing.state(db, t)
         out.append({"id": t.id, "name": t.name, "slug": t.slug, "county": t.county, "kind": t.kind, "plan": t.plan,
                     "status": (t.settings or {}).get("platform_status", "active"), "learners": n,
                     "term_value_cents": n * PLANS.get(t.plan, PLANS["core"])["rate_cents"],
-                    "unpaid_cents": int(owed.get(t.id, 0)), "agent": codes.get(a.agent_id) if a else None,
+                    "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"],
+                    "pending_plan": t.pending_plan, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
                     "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
     return out
 
@@ -191,6 +134,7 @@ def schools(who=Depends(platform_user("admin"))):
 class SchoolPatch(BaseModel):
     plan: str | None = Field(None, pattern="^(free|core|complete)$")
     status: str | None = Field(None, pattern="^(active|suspended|churned)$")
+    trial_ends_on: date | None = None  # extend a trial, or send null / a past date to end it
 
 
 @router.patch("/schools/{tenant_id}")
@@ -200,21 +144,21 @@ def update_school(tenant_id: int, body: SchoolPatch, who=Depends(platform_user("
     if t is None:
         raise HTTPException(404, "School not found")
     if body.plan:
-        t.plan = body.plan
+        t.plan, t.pending_plan = body.plan, None
+    if "trial_ends_on" in body.model_fields_set:
+        t.trial_ends_on = body.trial_ends_on
     if body.status:
         t.settings = {**(t.settings or {}), "platform_status": body.status}
-    audit(db, t.id, user.id, "platform.school_updated", "tenant", t.id, **body.model_dump(exclude_none=True))
+    audit(db, t.id, user.id, "platform.school_updated", "tenant", t.id, **body.model_dump(mode="json", exclude_unset=True))
     db.commit()
-    return {"id": t.id, "plan": t.plan, "status": (t.settings or {}).get("platform_status", "active")}
+    return {"id": t.id, "plan": t.plan, "trial_ends_on": t.trial_ends_on, "status": (t.settings or {}).get("platform_status", "active")}
 
 
 @router.post("/invoices/generate")
 def generate_invoices(who=Depends(platform_user("admin"))):
-    """Bill every paying school for its current period. Safe to run twice."""
-    db = who[0]
-    made = [inv for t in db.scalars(select(Tenant)) if (inv := issue_invoice(db, t))]
-    db.commit()
-    return {"issued": len(made), "amount_cents": sum(i.amount_cents for i in made)}
+    """Bill every paying school for its current period and send due reminders, now instead of waiting for the
+    worker's hourly run. Safe to run twice."""
+    return billing.sweep(who[0])
 
 
 @router.get("/invoices")
@@ -238,7 +182,15 @@ def invoice_paid(invoice_id: int, body: PaidIn, who=Depends(platform_user("admin
     inv = db.get(PlatformInvoice, invoice_id)
     if inv is None:
         raise HTTPException(404, "Invoice not found")
-    c = mark_paid(db, inv, body.paid_on or date.today(), body.reference)
+    if inv.status != "unpaid":
+        raise HTTPException(409, f"Invoice is {inv.status}")
+    ref = (body.reference or "").strip() or None
+    _new_reference(db, ref)
+    paid_on = body.paid_on or date.today()
+    billing.record_payment(db, inv.tenant_id, inv.amount_cents - inv.paid_cents, "manual", reference=ref,
+                           received_at=datetime.combine(paid_on, time(12), tzinfo=mpesa.EAT), recorded_by=user.id,
+                           invoice=inv)
+    c = db.scalar(select(AgentCommission).where(AgentCommission.invoice_id == inv.id))
     audit(db, inv.tenant_id, user.id, "platform.invoice_paid", "platform_invoice", inv.id, ref=body.reference)
     db.commit()
     return {"invoice": _invoice(inv), "commission_cents": c.amount_cents if c else 0}
@@ -250,11 +202,79 @@ def invoice_void(invoice_id: int, who=Depends(platform_user("admin"))):
     inv = db.get(PlatformInvoice, invoice_id)
     if inv is None:
         raise HTTPException(404, "Invoice not found")
-    if inv.status != "unpaid":
-        raise HTTPException(409, f"Invoice is {inv.status}")
-    inv.status = "void"
+    billing.void_invoice(db, inv)
+    audit(db, inv.tenant_id, who[1].id, "platform.invoice_voided", "platform_invoice", inv.id)
     db.commit()
     return _invoice(inv)
+
+
+def _new_reference(db: Session, ref: str | None) -> None:
+    if ref and db.scalar(select(PlatformPayment.id).where(PlatformPayment.reference == ref)):
+        raise HTTPException(409, f"Payment {ref} is already recorded")
+
+
+def _payment(p: PlatformPayment, school: str | None = None) -> dict:
+    return {"id": p.id, "tenant_id": p.tenant_id, "school": school, "amount_cents": p.amount_cents,
+            "unapplied_cents": p.unapplied_cents, "method": p.method, "reference": p.reference, "phone": p.phone,
+            "bill_ref": p.bill_ref, "payer_name": p.payer_name, "received_at": p.received_at}
+
+
+@router.get("/payments")
+def list_payments(unmatched: bool = False, who=Depends(platform_user("admin"))):
+    db = who[0]
+    q = select(PlatformPayment, Tenant.name).outerjoin(Tenant, Tenant.id == PlatformPayment.tenant_id)
+    if unmatched:
+        q = q.where(PlatformPayment.tenant_id.is_(None))
+    return [_payment(p, n) for p, n in db.execute(q.order_by(PlatformPayment.tenant_id.is_not(None),
+                                                             PlatformPayment.id.desc()).limit(500))]
+
+
+class PlatformPaymentIn(BaseModel):
+    tenant_id: int
+    amount_cents: int = Field(ge=100)
+    method: str = Field("bank", pattern="^(bank|mpesa|manual)$")
+    reference: str | None = Field(None, max_length=60)
+
+
+@router.post("/payments")
+def add_payment(body: PlatformPaymentIn, who=Depends(platform_user("admin"))):
+    """Record money received outside the paybill, of any amount: oldest invoices first, the rest is credit."""
+    db, user, _pu = who
+    t = db.get(Tenant, body.tenant_id)
+    if t is None:
+        raise HTTPException(404, "School not found")
+    ref = (body.reference or "").strip() or None
+    _new_reference(db, ref)
+    p = billing.record_payment(db, t.id, body.amount_cents, body.method, reference=ref, recorded_by=user.id)
+    audit(db, t.id, user.id, "platform.payment_recorded", "platform_payment", p.id, amount=body.amount_cents, ref=ref)
+    db.commit()
+    return _payment(p, t.name)
+
+
+class AssignIn(BaseModel):
+    tenant_id: int
+
+
+@router.post("/payments/{payment_id}/assign")
+def assign_payment(payment_id: int, body: AssignIn, who=Depends(platform_user("admin"))):
+    db, user, _pu = who
+    p = db.scalar(select(PlatformPayment).where(PlatformPayment.id == payment_id).with_for_update())
+    t = db.get(Tenant, body.tenant_id)
+    if p is None or t is None:
+        raise HTTPException(404, "Payment or school not found")
+    billing.assign_payment(db, p, t.id)
+    audit(db, t.id, user.id, "platform.payment_assigned", "platform_payment", p.id)
+    db.commit()
+    return _payment(p, t.name)
+
+
+@router.post("/register-urls")
+def register_urls(who=Depends(platform_user("admin"))):
+    """Tell Safaricom where to report payments to ElimuBora's own paybill."""
+    s = get_settings()
+    if s.mpesa_env == "simulate":
+        return {"simulated": True, "confirmation_url": mpesa.callback_url("c2b/confirmation").split("?")[0]}
+    return mpesa.register_c2b_urls(s.platform_paybill)
 
 
 class AgentIn(BaseModel):
@@ -460,7 +480,6 @@ def _plan_out(code: str) -> dict:
 
 @school_router.get("")
 def subscription(ctx: Ctx = Depends(require("director", "principal", "bursar"))):
-    from ..config import get_settings
     t = ctx.tenant
     n = active_learners(ctx.db, t.id)
     invs = ctx.db.scalars(select(PlatformInvoice).where(PlatformInvoice.tenant_id == t.id)
@@ -469,9 +488,15 @@ def subscription(ctx: Ctx = Depends(require("director", "principal", "bursar")))
     return {"plan": _plan_out(t.plan if t.plan in PLANS else "core"), "plans": [_plan_out(p) for p in PLANS],
             "learners": n, "term_estimate_cents": n * plan["rate_cents"],
             "status": (t.settings or {}).get("platform_status", "active"),
+            "billing": ctx.billing, "credit_cents": int(ctx.db.scalar(
+                select(func.coalesce(func.sum(PlatformPayment.unapplied_cents), 0))
+                .where(PlatformPayment.tenant_id == t.id)) or 0),
+            "payments": [_payment(p) for p in ctx.db.scalars(select(PlatformPayment).where(
+                PlatformPayment.tenant_id == t.id).order_by(PlatformPayment.id.desc()).limit(50))],
+            "simulated": get_settings().mpesa_env == "simulate",
             "paybill": get_settings().platform_paybill, "account": t.slug,
             "invoices": [_invoice(i) for i in invs],
-            "unpaid_cents": sum(i.amount_cents for i in invs if i.status == "unpaid")}
+            "unpaid_cents": ctx.billing["unpaid_cents"]}
 
 
 class PlanIn(BaseModel):
@@ -480,10 +505,55 @@ class PlanIn(BaseModel):
 
 @school_router.post("/plan")
 def change_plan(body: PlanIn, ctx: Ctx = Depends(require("director"))):
+    """Upgrades apply at once (this term's difference is billed now); a downgrade waits for the next term when
+    this one is already billed at the higher price."""
     old = ctx.tenant.plan
-    ctx.tenant.plan = body.plan
+    r = billing.change_plan(ctx.db, ctx.tenant, body.plan)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "subscription.plan_changed", "tenant", ctx.tenant_id,
-          old=old, new=body.plan)
+          old=old, new=body.plan, takes_effect=r["takes_effect"])
     ctx.db.commit()
-    return {"plan": _plan_out(body.plan), "takes_effect": "next term's invoice"}
+    return {"plan": _plan_out(body.plan), "takes_effect": r["takes_effect"],
+            "invoice": _invoice(r["invoice"]) if r["invoice"] else None}
 
+
+class PayIn(BaseModel):
+    phone: str
+    amount_cents: int | None = Field(None, ge=100)  # default: everything owed
+
+
+@school_router.post("/pay")
+def pay(body: PayIn, ctx: Ctx = Depends(require("director", "principal", "bursar"))):
+    """Send an M-Pesa prompt to pay ElimuBora."""
+    amount = body.amount_cents or ctx.billing["unpaid_cents"]
+    if amount <= 0:
+        raise HTTPException(409, "Nothing is owed")
+    req = billing.start_stk(ctx.db, ctx.tenant, body.phone, amount, ctx.user.id)
+    ctx.db.commit()
+    return {"checkout_request_id": req.checkout_request_id, "status": req.status, "amount_cents": req.amount_cents,
+            "simulated": get_settings().mpesa_env == "simulate"}
+
+
+def _stk(ctx: Ctx, checkout_id: str) -> PlatformStkRequest:
+    req = ctx.db.scalar(select(PlatformStkRequest).where(PlatformStkRequest.checkout_request_id == checkout_id,
+                                                         PlatformStkRequest.tenant_id == ctx.tenant_id))
+    if req is None:
+        raise HTTPException(404, "Unknown request")
+    return req
+
+
+@school_router.get("/pay/{checkout_id}")
+def pay_status(checkout_id: str, ctx: Ctx = Depends(require("director", "principal", "bursar"))):
+    req = _stk(ctx, checkout_id)
+    return {"status": req.status, "result_desc": req.result_desc}
+
+
+@school_router.post("/pay/{checkout_id}/simulate")
+def simulate_pay(checkout_id: str, success: bool = True,
+                 ctx: Ctx = Depends(require("director", "principal", "bursar"))):
+    """Stand-in for entering the PIN (mpesa_env=simulate only). Runs the real callback handler."""
+    if get_settings().mpesa_env != "simulate":
+        raise HTTPException(404, "Not available")
+    req = _stk(ctx, checkout_id)
+    mpesa.handle_stk_callback(ctx.db, mpesa.simulated_stk_callback(req, success))
+    ctx.db.commit()
+    return {"status": req.status, "result_desc": req.result_desc}

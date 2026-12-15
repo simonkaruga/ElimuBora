@@ -1,11 +1,18 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { api, Json, session } from "./api";
 
+/** The school's standing with ElimuBora. Parents and learners only get the feature list. */
+export type Billing = {
+  features: string[]; status?: string; read_only?: boolean; plan?: string; effective_plan?: string; pending_plan?: string | null;
+  trial_days_left?: number | null; message?: string | null;
+};
+
 export type Me = {
   user: { id: number; full_name: string; phone: string; email: string | null };
   active: { membership_id: number; tenant_id: number; school: string; role: string };
   memberships: { membership_id: number; tenant_id: number; school: string; role: string }[];
   school: { id: number; name: string; kind: string; paybill: string | null };
+  billing?: Billing;
   security?: { mfa_enabled: boolean; signed_in_with: string | null; mfa_required: boolean };
 };
 
@@ -56,6 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export const useAuth = () => useContext(AuthCtx);
 
+/** Is a feature in the school's plan? (An older cached session has no list: assume yes, the API decides.) */
+export const has = (me: Me | null, feature?: string) => !feature || !me?.billing || me.billing.features.includes(feature);
 export const can = (me: Me | null, ...roles: string[]) => !!me && roles.includes(me.active.role);
 export const FINANCE = ["director", "principal", "bursar"];
 export const ADMIN = ["director", "principal"];

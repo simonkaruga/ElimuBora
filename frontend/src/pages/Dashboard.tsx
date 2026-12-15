@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { can, FINANCE, useAuth } from "../auth";
+import { can, FINANCE, has, useAuth } from "../auth";
 import { Card, Loading, Meter, Page, Stat, useApi } from "../components/ui";
 
 /** Getting-started list for a new school; hides itself once everything is done or dismissed. */
@@ -31,12 +31,12 @@ export default function Dashboard() {
   return (
     <Page title={`Good ${new Date().getHours() < 12 ? "morning" : "afternoon"}, ${me!.user.full_name.split(" ")[0]}`} sub={`${d.term || "No current term"} · ${d.learners} active learners`}>
       <Onboarding />
-      <div className="grid g4">
+      {has(me, "fees") && <div className="grid g4">
         <Stat k="Collected today" v={kes(d.collected_today_cents)} tone="good" />
         <Stat k="Collected this term" v={kes(d.collected_term_cents)} />
         <Stat k="Outstanding fees" v={kes(d.outstanding_cents)} s={`${d.learners_owing} learners owing`} tone={d.outstanding_cents ? "warn" : undefined} />
         <Stat k="Payments to match" v={d.unmatched_count} s={finance && d.unmatched_count ? <Link to="/payments?tab=unmatched">Open exceptions queue →</Link> : "All payments matched"} tone={d.unmatched_count ? "bad" : "good"} />
-      </div>
+      </div>}
       <div className="grid g3">
         <Card title="Attendance today">
           <div className="stack tight">
@@ -54,7 +54,7 @@ export default function Dashboard() {
             <Link to="/assessment" className="small">Open CBE assessment →</Link>
           </div>
         </Card>
-        <Card title="Capitation this term">
+        {has(me, "compliance") && <Card title="Capitation this term">
           {cap && cap.expected_cents ? (
             <div className="stack tight">
               <div className="spread"><span className="muted">Received</span><strong>{kes(cap.received_cents)}</strong></div>
@@ -65,9 +65,9 @@ export default function Dashboard() {
           ) : (
             <p className="muted" style={{ margin: 0 }}>No capitation rates set for this term. <Link to="/capitation">Set them up</Link> if your school receives capitation.</p>
           )}
-        </Card>
+        </Card>}
       </div>
-      <Card title="Fee collections, last 14 days" actions={<span className="muted small">SMS spend this term: {kes(d.sms_spend_term_cents)}</span>}>
+      {has(me, "fees") && <Card title="Fee collections, last 14 days" actions={<span className="muted small">SMS spend this term: {kes(d.sms_spend_term_cents)}</span>}>
         <div className="bars">
           {d.collections_trend.map((x: { day: string; amount_cents: number }) => (
             <div key={x.day} title={`${x.day}: ${kes(x.amount_cents)}`} style={{ height: `${(x.amount_cents / max) * 100}%` }} />
@@ -76,7 +76,7 @@ export default function Dashboard() {
         <div className="bar-labels">
           {d.collections_trend.map((x: { day: string }) => <span key={x.day}>{new Date(x.day).getDate()}</span>)}
         </div>
-      </Card>
+      </Card>}
     </Page>
   );
 }

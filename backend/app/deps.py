@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import get_db, set_tenant
+from .services import billing
 from .models import Membership, Tenant, User, UserMfa
 from .security import decode_token
 
@@ -51,6 +52,7 @@ class Ctx:
     tenant: Tenant
     amr: str | None = None
     background: bool = False  # running inside the job worker
+    billing: dict | None = None  # the school's standing with ElimuBora (services.billing.state)
 
     @property
     def tenant_id(self) -> int:
@@ -115,7 +117,8 @@ def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depen
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your school requires two-step sign-in. "
                                                        "Set it up under My account first.")
     set_tenant(db, tenant.id)  # row-level security: from here on this session sees only this school
-    return Ctx(db=db, user=user, membership=membership, tenant=tenant, amr=amr)
+    standing = billing.enforce(db, tenant, membership.role, request.method, request.url.path)  # 402 if not in plan
+    return Ctx(db=db, user=user, membership=membership, tenant=tenant, amr=amr, billing=standing)
 
 
 def require(*roles: str):

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..models import Guardian, LearnerGuardian, Message, Tenant
 from ..util import normalize_phone
+from . import billing
 
 log = logging.getLogger("elimubora.messaging")
 
@@ -48,6 +49,8 @@ def send(db: Session, tenant_id: int | None, phone: str, body: str, kind: str = 
     if not to:
         return None
     s = get_settings()
+    if tenant_id and kind not in billing.ALWAYS_SENT and not billing.allows(db.get(Tenant, tenant_id), "messaging"):
+        return None  # SMS and WhatsApp are not in the school's plan
     msg = Message(tenant_id=tenant_id, channel=channel, to_phone=to, body=body, kind=kind,
                   learner_id=learner_id, cost_cents=sms_cost(body) if channel == "sms" else 0)
     db.add(msg)

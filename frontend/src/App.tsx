@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, outbox } from "./api";
-import { ACADEMIC, can, FINANCE, useAuth } from "./auth";
+import { ACADEMIC, can, FINANCE, has, useAuth } from "./auth";
 import { Loading } from "./components/ui";
+import { Upgrade } from "./components/Upgrade";
 import Account from "./pages/Account";
 import Arrears from "./pages/Arrears";
 import Assessment from "./pages/Assessment";
@@ -42,7 +43,7 @@ import Transport from "./pages/Transport";
 
 const OPS = ["director", "principal", "deputy", "bursar", "staff"];
 
-type NavItem = { to: string; label: string; roles?: string[]; badge?: number };
+type NavItem = { to: string; label: string; feature?: string; roles?: string[]; badge?: number };
 
 function useOnline() {
   const [online, setOnline] = useState(navigator.onLine);
@@ -76,57 +77,63 @@ function Shell() {
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
     const locked = !!me?.security?.mfa_required && me.security.signed_in_with !== "mfa";
-    if (can(me, ...FINANCE) && !locked) api("/finance/unmatched").then((r) => setUnmatched(r.length)).catch(() => undefined);
+    if (can(me, ...FINANCE) && has(me, "fees") && !locked) api("/finance/unmatched").then((r) => setUnmatched(r.length)).catch(() => undefined);
   }, [me, loc.pathname]);
   if (!me) return null;
   const groups: [string, NavItem[]][] = [
     ["", [{ to: "/", label: "Dashboard" }]],
     ["People", [
       { to: "/learners", label: "Learners" },
-      { to: "/staff", label: "Staff & leave", roles: [...FINANCE, "deputy"] },
-      { to: "/me", label: "My HR" },
+      { to: "/staff", feature: "hr", label: "Staff & leave", roles: [...FINANCE, "deputy"] },
+      { to: "/me", feature: "hr", label: "My HR" },
       { to: "/account", label: "My account & security" },
     ]],
     ["Money in", [
-      { to: "/payments", label: "Payments", roles: FINANCE, badge: unmatched },
-      { to: "/fees", label: "Fees & invoices", roles: FINANCE },
-      { to: "/arrears", label: "Arrears", roles: FINANCE },
-      { to: "/capitation", label: "Capitation & cash flow", roles: [...FINANCE, "deputy"] },
+      { to: "/payments", feature: "fees", label: "Payments", roles: FINANCE, badge: unmatched },
+      { to: "/fees", feature: "fees", label: "Fees & invoices", roles: FINANCE },
+      { to: "/arrears", feature: "fees", label: "Arrears", roles: FINANCE },
+      { to: "/capitation", feature: "compliance", label: "Capitation & cash flow", roles: [...FINANCE, "deputy"] },
     ]],
     ["Money out & books", [
-      { to: "/expenses", label: "Expenses & vouchers", roles: FINANCE },
-      { to: "/payroll", label: "Payroll", roles: FINANCE },
-      { to: "/bank", label: "Bank reconciliation", roles: FINANCE },
-      { to: "/books", label: "Ledgers", roles: FINANCE },
-      { to: "/reports", label: "Reports & term close", roles: FINANCE },
+      { to: "/expenses", feature: "accounting", label: "Expenses & vouchers", roles: FINANCE },
+      { to: "/payroll", feature: "hr", label: "Payroll", roles: FINANCE },
+      { to: "/bank", feature: "accounting", label: "Bank reconciliation", roles: FINANCE },
+      { to: "/books", feature: "fees", label: "Ledgers", roles: FINANCE },
+      { to: "/reports", feature: "accounting", label: "Reports & term close", roles: FINANCE },
     ]],
     ["Academics", [
       { to: "/attendance", label: "Attendance" },
       { to: "/assessment", label: "CBE assessment" },
       { to: "/exams", label: "Exams & analysis" },
       { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
-      { to: "/learning", label: "Homework & quizzes" },
+      { to: "/learning", feature: "learning", label: "Homework & quizzes" },
     ]],
     ["Insights", [
-      { to: "/insights", label: "Ask, warnings & trends" },
-      { to: "/group", label: "Group & branches", roles: ["director"] },
+      { to: "/insights", feature: "insights", label: "Ask, warnings & trends" },
+      { to: "/group", feature: "branches", label: "Group & branches", roles: ["director"] },
     ]],
     ["Operations", [
-      { to: "/transport", label: "Transport" },
-      { to: "/boarding", label: "Boarding" },
-      { to: "/library", label: "Library" },
-      { to: "/stores", label: "Stores", roles: OPS },
-      { to: "/pocket-money", label: "Pocket money", roles: OPS },
+      { to: "/transport", feature: "operations", label: "Transport" },
+      { to: "/boarding", feature: "operations", label: "Boarding" },
+      { to: "/library", feature: "operations", label: "Library" },
+      { to: "/stores", feature: "operations", label: "Stores", roles: OPS },
+      { to: "/pocket-money", feature: "operations", label: "Pocket money", roles: OPS },
     ]],
     ["School", [
       { to: "/messages", label: "Messages" },
-      { to: "/kemis", label: "KEMIS register" },
+      { to: "/kemis", feature: "compliance", label: "KEMIS register" },
       { to: "/setup", label: "School setup" },
       { to: "/audit", label: "Audit log", roles: FINANCE },
     ]],
   ];
   // the school requires two-step sign-in for this role and this session did not use it: only the account page works
   const locked = !!me.security?.mfa_required && me.security.signed_in_with !== "mfa";
+  const billing = me.billing;
+  const money = can(me, ...FINANCE);
+  // trial and overdue notes are for the people who pay; read-only concerns every staff member
+  const notice = billing?.message && (billing.read_only || (money && (billing.status === "past_due" || (billing.trial_days_left ?? 99) <= 10))) ? billing.message : null;
+  const under = (to: string) => loc.pathname === to || loc.pathname.startsWith(`${to}/`);
+  const here = loc.pathname.startsWith("/receipts/") ? "fees" : groups.flatMap(([, items]) => items).find((i) => i.to !== "/" && under(i.to))?.feature;
   const others = me.memberships.filter((m) => m.membership_id !== me.active.membership_id);
   return (
     <div className="shell">
@@ -134,7 +141,7 @@ function Shell() {
         <div className="brand"><img src="/icon.svg" alt="" /> ElimuBora</div>
         <nav className="nav">
           {groups.map(([g, items]) => {
-            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account"));
+            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account") && (has(me, i.feature) || money));
             if (!visible.length) return null;
             return (
               <div key={g}>
@@ -142,6 +149,7 @@ function Shell() {
                 {visible.map((i) => (
                   <NavLink key={i.to} to={i.to} end={i.to === "/"}>
                     {i.label}
+                    {!has(me, i.feature) && <span className="tag">upgrade</span>}
                     {!!i.badge && <span className="count">{i.badge}</span>}
                   </NavLink>
                 ))}
@@ -180,13 +188,19 @@ function Shell() {
             {online && queued > 0 && <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => outbox.flush()}>Sync now</button>}
           </div>
         )}
+        {notice && !loc.search.includes("tab=subscription") && (
+          <div className={`billing-bar ${billing?.read_only ? "stop" : billing?.status === "past_due" ? "warn" : ""}`}>
+            <span>{notice}</span>
+            {money && <Link to="/setup?tab=subscription">Plan & billing</Link>}
+          </div>
+        )}
         <main className="content">
           {locked ? (
             <Routes>
               <Route path="/account" element={<Account />} />
               <Route path="*" element={<Navigate to="/account" />} />
             </Routes>
-          ) : (
+          ) : here && !has(me, here) ? <Upgrade feature={here} /> : (
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/account" element={<Account />} />

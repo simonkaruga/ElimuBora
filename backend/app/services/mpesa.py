@@ -54,6 +54,10 @@ def parse_mpesa_time(value) -> datetime:
 
 def handle_c2b_confirmation(db: Session, body: dict) -> Payment | None:
     shortcode = str(body.get("BusinessShortCode", ""))
+    if shortcode == get_settings().platform_paybill:  # a school paying ElimuBora, not a parent paying a school
+        from . import billing
+        billing.handle_c2b(db, body)
+        return None
     tenant = db.scalar(select(Tenant).where(Tenant.mpesa_shortcode == shortcode))
     if tenant is None:
         return None
@@ -66,6 +70,27 @@ def handle_c2b_confirmation(db: Session, body: dict) -> Payment | None:
     return p
 
 
+def request_stk(shortcode: str | None, passkey: str, msisdn: str, amount: int, account_ref: str,
+                description: str) -> tuple[str, str]:
+    """Ask Safaricom to prompt a phone for its PIN. Returns (merchant_request_id, checkout_request_id)."""
+    if get_settings().mpesa_env == "simulate":
+        return f"SIM-{uuid.uuid4().hex[:10]}", f"ws_CO_SIM_{uuid.uuid4().hex[:16]}"
+    if not shortcode:
+        raise payments.PaymentError("This school has not set up its M-Pesa paybill yet")
+    ts = datetime.now(EAT).strftime("%Y%m%d%H%M%S")
+    password = base64.b64encode(f"{shortcode}{passkey}{ts}".encode()).decode()
+    r = httpx.post(f"{_base()}/mpesa/stkpush/v1/processrequest", timeout=20,
+                   headers={"Authorization": f"Bearer {_token()}"},
+                   json={"BusinessShortCode": shortcode, "Password": password, "Timestamp": ts,
+                         "TransactionType": "CustomerPayBillOnline", "Amount": amount, "PartyA": msisdn,
+                         "PartyB": shortcode, "PhoneNumber": msisdn, "CallBackURL": callback_url("stk/callback"),
+                         "AccountReference": account_ref[:12], "TransactionDesc": description})
+    data = r.json()
+    if r.status_code >= 400 or data.get("ResponseCode") != "0":
+        raise payments.PaymentError(data.get("errorMessage") or data.get("ResponseDescription") or "STK push failed")
+    return data["MerchantRequestID"], data["CheckoutRequestID"]
+
+
 def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int, user_id: int | None) -> StkRequest:
     s = get_settings()
     msisdn = normalize_phone(phone)
@@ -74,25 +99,8 @@ def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int
     if amount_cents < 100:
         raise payments.PaymentError("Minimum is KES 1")
     amount = amount_cents // 100
-    if s.mpesa_env == "simulate":
-        merchant, checkout = f"SIM-{uuid.uuid4().hex[:10]}", f"ws_CO_SIM_{uuid.uuid4().hex[:16]}"
-    else:
-        if not tenant.mpesa_shortcode:
-            raise payments.PaymentError("This school has not set up its M-Pesa paybill yet")
-        ts = datetime.now(EAT).strftime("%Y%m%d%H%M%S")
-        password = base64.b64encode(f"{tenant.mpesa_shortcode}{s.mpesa_passkey}{ts}".encode()).decode()
-        r = httpx.post(f"{_base()}/mpesa/stkpush/v1/processrequest", timeout=20,
-                       headers={"Authorization": f"Bearer {_token()}"},
-                       json={"BusinessShortCode": tenant.mpesa_shortcode, "Password": password, "Timestamp": ts,
-                             "TransactionType": "CustomerPayBillOnline", "Amount": amount, "PartyA": msisdn,
-                             "PartyB": tenant.mpesa_shortcode, "PhoneNumber": msisdn,
-                             "CallBackURL": callback_url("stk/callback"),
-                             "AccountReference": learner.admission_no[:12],
-                             "TransactionDesc": "School fees"})
-        data = r.json()
-        if r.status_code >= 400 or data.get("ResponseCode") != "0":
-            raise payments.PaymentError(data.get("errorMessage") or data.get("ResponseDescription") or "STK push failed")
-        merchant, checkout = data["MerchantRequestID"], data["CheckoutRequestID"]
+    merchant, checkout = request_stk(tenant.mpesa_shortcode, s.mpesa_passkey, msisdn, amount, learner.admission_no,
+                                     "School fees")
     req = StkRequest(tenant_id=tenant.id, learner_id=learner.id, phone=msisdn, amount_cents=amount * 100,
                      merchant_request_id=merchant, checkout_request_id=checkout, requested_by=user_id)
     db.add(req)
@@ -103,7 +111,11 @@ def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int
 def handle_stk_callback(db: Session, body: dict) -> StkRequest | None:
     cb = body.get("Body", {}).get("stkCallback", {})
     req = db.scalar(select(StkRequest).where(StkRequest.checkout_request_id == cb.get("CheckoutRequestID")))
-    if req is None or req.status != "pending":
+    if req is None:  # not a school-fees prompt: perhaps a school paying ElimuBora
+        from . import billing
+        billing.handle_stk_callback(db, body)
+        return None
+    if req.status != "pending":
         return req  # unknown or already processed: idempotent
     req.result_desc = cb.get("ResultDesc")
     if int(cb.get("ResultCode", 1)) != 0:

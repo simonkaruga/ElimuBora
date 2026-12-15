@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, download, Json } from "../api";
 import { can, useAuth } from "../auth";
-import { Alert, Badge, Card, Empty, Field, Loading, Page, Tabs, useAction, useApi } from "../components/ui";
+import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Tabs, useAction, useApi } from "../components/ui";
 import { date } from "../format";
 import { invalidateLookups, useLookups } from "../lookups";
 
 type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription";
 
 export default function Setup() {
-  const [tab, setTab] = useState<Tab>("school");
   const { me } = useAuth();
   const sub = can(me, "director", "principal", "bursar");
+  const [params, setParams] = useSearchParams(); // links can open a tab: /setup?tab=subscription
+  const tab = (params.get("tab") as Tab) || "school";
+  const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
       <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : [])} />
@@ -21,7 +24,7 @@ export default function Setup() {
       {tab === "staff" && <Staff />}
       {tab === "curriculum" && <Curriculum />}
       {tab === "rubrics" && <Rubrics />}
-      {tab === "subscription" && <Subscription />}
+      {tab === "subscription" && sub && <Subscription />}
     </Page>
   );
 }
@@ -264,37 +267,109 @@ function Rubrics() {
   );
 }
 
+const money = (c: number) => `KES ${(c / 100).toLocaleString()}`;
+
 function Subscription() {
-  const { me } = useAuth();
+  const { me, refresh } = useAuth();
   const { data, reload } = useApi("/subscription");
   const { busy, run } = useAction();
+  const [paying, setPaying] = useState(false);
   if (!data) return <Loading />;
-  const change = (plan: string) => confirm(`Switch to ${plan}? The new price applies from next term's invoice.`) &&
-    run(() => api("/subscription/plan", { body: { plan } }), "Plan changed").then(() => reload());
+  const b = data.billing;
+  const rank = (code: string) => data.plans.findIndex((p: Json) => p.code === code);
+  const done = () => { reload(); refresh(); };
+  const change = (p: Json) => {
+    const up = rank(p.code) > rank(data.plan.code);
+    const text = b.status === "trial" ? `Choose ${p.name} for when your free trial ends? You keep every feature until then.`
+      : up ? `Upgrade to ${p.name}? It starts now, and this term's price (or the difference, if this term is already billed) is invoiced now.`
+      : `Move to ${p.name}? If this term is already billed, you keep ${data.plan.name} until next term. Nothing you entered is deleted.`;
+    if (!confirm(text)) return;
+    run(() => api("/subscription/plan", { body: { plan: p.code } }), (r: Json) => r.takes_effect === "next_term" ? `${p.name} starts next term` : r.invoice ? `You are on ${p.name}. Invoice ${r.invoice.number}: ${money(r.invoice.amount_cents)}` : `You are on ${p.name}`).then((r) => r && done());
+  };
+  const keep = () => run(() => api("/subscription/plan", { body: { plan: data.plan.code } }), `You are staying on ${data.plan.name}`).then((r) => r && done());
   return (
     <div className="stack">
-      {data.status !== "active" && <Alert tone="error">This account is {data.status}. Contact ElimuBora to restore it.</Alert>}
+      {b.message && <Alert tone={b.read_only ? "error" : b.status === "past_due" ? "warn" : "info"}>{b.message}</Alert>}
+      {b.pending_plan && <Alert tone="info">You move to the {data.plans[rank(b.pending_plan)].name} plan next term. {me?.active.role === "director" && <button className="btn sm" disabled={busy} onClick={keep}>Stay on {data.plan.name}</button>}</Alert>}
+      {data.unpaid_cents > 0 && (
+        <Card>
+          <div className="spread" style={{ flexWrap: "wrap", gap: 12 }}>
+            <div><div className="muted small">You owe ElimuBora</div><div style={{ fontSize: 24, fontWeight: 650 }}>{money(data.unpaid_cents)}</div>
+              <div className="muted small">Or pay to M-Pesa paybill <strong>{data.paybill}</strong>, account <strong>{data.account}</strong></div></div>
+            <button className="btn primary" onClick={() => setPaying(true)}>Pay with M-Pesa</button>
+          </div>
+        </Card>
+      )}
       <div className="grid g3">
         {data.plans.map((p: Json) => (
-          <Card key={p.code} title={<>{p.name} {p.code === data.plan.code && <Badge tone="green">current</Badge>}</>}>
+          <Card key={p.code} title={<>{p.name} {p.code === data.plan.code && <Badge tone="green">{b.status === "trial" ? "after the trial" : "current"}</Badge>}</>}>
             <div className="stack tight">
               <div style={{ fontSize: 22, fontWeight: 650 }}>{p.rate_cents ? `${p.rate}` : "KES 0"}<span className="muted small"> per learner per term</span></div>
               <div className="muted small">{p.summary}</div>
-              <div className="small">For your {data.learners} learners: <strong>{p.rate_cents ? `KES ${((p.rate_cents * data.learners) / 100).toLocaleString()}` : "free"}</strong> a term</div>
-              {p.code !== data.plan.code && me?.active.role === "director" && <button className="btn sm" disabled={busy} onClick={() => change(p.code)}>Switch to {p.name}</button>}
+              <div className="small">For your {data.learners} learners: <strong>{p.rate_cents ? money(p.rate_cents * data.learners) : "free"}</strong> a term</div>
+              {p.code !== data.plan.code && p.code !== b.pending_plan && me?.active.role === "director" && <button className="btn sm" disabled={busy} onClick={() => change(p)}>{b.status === "trial" ? "Choose" : rank(p.code) > rank(data.plan.code) ? "Upgrade to" : "Move to"} {p.name}</button>}
             </div>
           </Card>
         ))}
       </div>
-      <Card pad={false} title="ElimuBora invoices" actions={data.unpaid_cents > 0 && <span className="small">Pay via M-Pesa paybill <strong>{data.paybill}</strong>, account <strong>{data.account}</strong></span>}>
+      <Card pad={false} title="ElimuBora invoices" actions={data.credit_cents > 0 && <span className="small">Credit: <strong>{money(data.credit_cents)}</strong>, used on your next invoice</span>}>
         {data.invoices.length === 0 ? <Empty>No invoices yet. You are billed once a term for active learners.</Empty> : (
-          <table><thead><tr><th>Invoice</th><th>Term</th><th className="num">Learners</th><th className="num">Amount</th><th>Due</th><th>Status</th></tr></thead>
+          <div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Term</th><th className="num">Learners</th><th className="num">Amount</th><th className="num">Left to pay</th><th>Due</th><th>Status</th></tr></thead>
             <tbody>{data.invoices.map((i: Json) => (
-              <tr key={i.id}><td>{i.number}</td><td>{i.period}</td><td className="num">{i.learners}</td><td className="num">KES {(i.amount_cents / 100).toLocaleString()}</td><td>{date(i.due_on)}</td>
-                <td><Badge tone={i.status === "paid" ? "green" : i.overdue ? "red" : "amber"}>{i.overdue ? "overdue" : i.status}</Badge></td></tr>
-            ))}</tbody></table>
+              <tr key={i.id}><td>{i.number}</td><td>{i.period} {i.kind !== "term" && <span className="muted small">upgrade to {i.plan}</span>}</td><td className="num">{i.learners}</td><td className="num">{money(i.amount_cents)}</td><td className="num">{i.left_cents ? money(i.left_cents) : "—"}</td><td>{date(i.due_on)}</td>
+                <td><Badge tone={i.status === "paid" ? "green" : i.status === "void" ? undefined : i.overdue ? "red" : "amber"}>{i.overdue ? "overdue" : i.status}</Badge></td></tr>
+            ))}</tbody></table></div>
         )}
       </Card>
+      {data.payments.length > 0 && (
+        <Card pad={false} title="Payments to ElimuBora">
+          <table><thead><tr><th>Date</th><th>Reference</th><th className="num">Amount</th></tr></thead>
+            <tbody>{data.payments.map((p: Json) => <tr key={p.id}><td>{date(p.received_at)}</td><td>{p.reference || p.method}</td><td className="num">{money(p.amount_cents)}</td></tr>)}</tbody></table>
+        </Card>
+      )}
+      {paying && <PayElimuBora owed={data.unpaid_cents} phone={me?.user.phone || ""} onClose={() => setPaying(false)} onDone={done} />}
     </div>
+  );
+}
+
+function PayElimuBora({ owed, phone: mine, onClose, onDone }: { owed: number; phone: string; onClose: () => void; onDone: () => void }) {
+  const [amount] = useState(owed); // the balance behind the dialog drops to 0 once paid
+  const [phone, setPhone] = useState(mine);
+  const [req, setReq] = useState<Json | null>(null);
+  const [status, setStatus] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  const waiting = !!req && (!status || status.status === "pending");
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(async () => {
+      const s = await api(`/subscription/pay/${req!.checkout_request_id}`).catch(() => null);
+      if (!s || s.status === "pending") return;
+      setStatus(s);
+      if (s.status === "success") onDone();
+    }, 3000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, req]);
+  const send = () => run(async () => { setStatus(null); setReq(await api("/subscription/pay", { body: { phone } })); });
+  const simulate = (ok: boolean) => run(async () => {
+    const s = await api(`/subscription/pay/${req!.checkout_request_id}/simulate?success=${ok}`, { method: "POST" });
+    setStatus(s);
+    if (s.status === "success") onDone();
+  });
+  return (
+    <Modal title="Pay ElimuBora with M-Pesa" onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Close</button>
+      {!waiting && status?.status !== "success" && <button className="btn primary" disabled={busy || !phone} onClick={send}>Send {money(amount)} prompt</button>}
+    </>}>
+      <div className="form">
+        {!waiting && status?.status !== "success" && <Field label="Safaricom number" hint="A prompt appears on this phone; enter your M-Pesa PIN there"><input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>}
+        {waiting && <Alert tone="info">Waiting for the PIN on {phone}. This updates by itself.</Alert>}
+        {status?.status === "success" && <Alert tone="ok">Paid. Thank you.</Alert>}
+        {status?.status === "failed" && <Alert tone="error">Not paid: {status.result_desc}</Alert>}
+        {waiting && req!.simulated && <div className="row"><span className="muted small">Demo mode (no real M-Pesa):</span>
+          <button className="btn sm primary" disabled={busy} onClick={() => simulate(true)}>Simulate PIN entered</button>
+          <button className="btn sm" disabled={busy} onClick={() => simulate(false)}>Simulate cancel</button></div>}
+      </div>
+    </Modal>
   );
 }

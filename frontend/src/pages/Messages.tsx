@@ -1,18 +1,21 @@
 import { useState } from "react";
 import { api, Json } from "../api";
 import { Alert, Card, Empty, Field, Loading, Page, Stat, Status, Tabs, useAction, useApi, bulk } from "../components/ui";
+import { has, useAuth } from "../auth";
+import { Gate } from "../components/Upgrade";
 import { dateTime, kes, label } from "../format";
 import { useLookups } from "../lookups";
 
 export default function Messages() {
-  const [tab, setTab] = useState<"compose" | "log" | "notices" | "assistant">("compose");
+  const { me } = useAuth();
+  const [tab, setTab] = useState<"compose" | "log" | "notices" | "assistant">(has(me, "messaging") ? "compose" : "notices");
   return (
     <Page title="Messages" sub="SMS and WhatsApp to parents, with the cost shown before you send">
       <Tabs value={tab} onChange={setTab} tabs={[["compose", "Send a message"], ["notices", "Notices"], ["log", "Message log"], ["assistant", "Parent assistant"]]} />
-      {tab === "compose" && <Compose />}
+      {tab === "compose" && <Gate feature="messaging"><Compose /></Gate>}
       {tab === "notices" && <Notices />}
       {tab === "log" && <Log />}
-      {tab === "assistant" && <Assistant />}
+      {tab === "assistant" && <Gate feature="assistant"><Assistant /></Gate>}
     </Page>
   );
 }
@@ -52,6 +55,7 @@ function Compose() {
 }
 
 function Notices() {
+  const { me } = useAuth();
   const lk = useLookups();
   const { data, reload } = useApi("/messages/notices");
   const [f, setF] = useState<Json>({ title: "", body: "", grade_id: "", also_sms: false });
@@ -63,7 +67,7 @@ function Notices() {
           <Field label="Title"><input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
           <Field label="Notice"><textarea value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} /></Field>
           <Field label="For"><select value={f.grade_id} onChange={(e) => setF({ ...f, grade_id: e.target.value })}><option value="">Whole school</option>{lk?.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
-          <label className="check"><input type="checkbox" checked={f.also_sms} onChange={(e) => setF({ ...f, also_sms: e.target.checked })} /> Also send by SMS</label>
+          {has(me, "messaging") && <label className="check"><input type="checkbox" checked={f.also_sms} onChange={(e) => setF({ ...f, also_sms: e.target.checked })} /> Also send by SMS</label>}
           <button className="btn primary" disabled={busy || !f.title || !f.body} onClick={() => run(() => api("/messages/notices", { body: { ...f, grade_id: f.grade_id ? Number(f.grade_id) : null } }), "Notice posted").then(() => { setF({ title: "", body: "", grade_id: "", also_sms: false }); reload(); })}>Post</button>
         </div>
       </Card>

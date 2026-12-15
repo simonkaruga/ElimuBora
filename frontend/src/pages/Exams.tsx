@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, Json, saveOrQueue } from "../api";
-import { can, useAuth } from "../auth";
+import { can, has, useAuth } from "../auth";
+import { Upgrade } from "../components/Upgrade";
 import { Badge, Card, Empty, Field, Loading, Modal, Page, Stat, Tabs, toast, useAction, useApi } from "../components/ui";
 import { useLookups } from "../lookups";
 
@@ -11,6 +12,14 @@ export default function Exams() {
   const [creating, setCreating] = useState(false);
   const { data: exams, reload } = useApi("/academics/exams");
   if (!lk || !exams) return <Loading />;
+  const open = exams.find((e: Json) => e.id === examId);
+  if (examId && !has(me, "exam_analysis"))
+    return (
+      <Page title={open?.name || "Exam"} actions={<button className="btn" onClick={() => { setExamId(null); reload(); }}>Back</button>}>
+        <MarkEntry examId={examId} onSaved={() => undefined} />
+        <Upgrade feature="exam_analysis" />
+      </Page>
+    );
   if (examId) return <ExamView examId={examId} onBack={() => { setExamId(null); reload(); }} />;
   return (
     <Page title="Exams & analysis" sub="Mark entry, ranking, subject and stream analysis, top improvers"

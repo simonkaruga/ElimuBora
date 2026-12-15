@@ -346,6 +346,11 @@ def test_agent_signup_invoice_and_commission(client):
         s.post("/api/learners", {"admission_no": f"HS{i}", "first_name": "K", "last_name": f"L{i}",
                                  "grade_id": g4["id"], "stream_id": g4["streams"][0]["id"]})
     admin.post("/api/platform/invoices/generate")
+    sub = s.get("/api/subscription")
+    assert sub["invoices"] == [] and sub["billing"]["status"] == "trial"  # nothing is billed during the free trial
+    school_id = next(x["id"] for x in admin.get("/api/platform/schools") if x["slug"] == sub["account"])
+    admin.patch(f"/api/platform/schools/{school_id}", {"trial_ends_on": None})
+    admin.post("/api/platform/invoices/generate")
     again = admin.post("/api/platform/invoices/generate")
     sub = s.get("/api/subscription")
     assert len(sub["invoices"]) == 1 and sub["invoices"][0]["amount_cents"] == 3 * 3500

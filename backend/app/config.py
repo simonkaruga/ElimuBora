@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     whatsapp_app_secret: str = ""  # when set, inbound webhooks must carry a valid X-Hub-Signature-256
     inbound_sms_token: str = "dev-inbound-sms"  # ?token= on the Africa's Talking incoming-SMS callback
     platform_paybill: str = "4123456"  # ElimuBora's own paybill shown on subscription invoices
+    platform_mpesa_passkey: str = ""  # STK passkey for ElimuBora's paybill (falls back to mpesa_passkey)
+    trial_days: int = 30  # new schools get every Complete feature, unbilled, for this long
+    invoice_due_days: int = 30
+    grace_days: int = 14  # after an invoice falls due; then staff accounts become read-only until paid
+    billing_sweep_minutes: int = 60  # how often the worker issues invoices and sends billing reminders
 
     # M-Pesa Daraja: "simulate" runs fully offline; "sandbox"/"production" call Safaricom.
     mpesa_env: str = "simulate"

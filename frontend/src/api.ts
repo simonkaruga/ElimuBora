@@ -104,7 +104,7 @@ export const outbox = {
         localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.list().filter((x) => x.id !== item.id)));
         sent++;
       } catch (e) {
-        if (e instanceof ApiError && e.status < 500) {
+        if (e instanceof ApiError && e.status < 500 && e.status !== 402) { // 402: read-only until ElimuBora is paid; keep it
           // the server rejected it; drop so it doesn't block the queue forever
           localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.list().filter((x) => x.id !== item.id)));
         } else break;

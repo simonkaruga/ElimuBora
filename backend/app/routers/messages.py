@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import Guardian, Learner, LearnerGuardian, Message, Notice, Tenant
-from ..services import balances, jobs, messaging
+from ..services import balances, billing, jobs, messaging
 from ..util import audit, kes, normalize_phone
 
 router = APIRouter(prefix="/api/messages", tags=["messages"])
@@ -141,6 +141,9 @@ def ussd(phoneNumber: str = Form(...), text: str = Form(""), db: Session = Depen
                       .where(Guardian.phone == phone, Learner.status == "active")).all()
     if not rows:
         return "END This number is not registered with any school on ElimuBora."
+    rows = [(l, t) for l, t in rows if billing.allows(t, "fees")]
+    if not rows:
+        return "END Your school does not offer fee enquiries on this service. Please contact the school."
     if text == "":
         return "CON ElimuBora\n1. Fee balance\n2. School paybill"
     lines = []

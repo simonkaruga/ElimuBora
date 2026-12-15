@@ -89,7 +89,9 @@ def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Member
         n += 1
         slug = f"{slug_base}-{n}"
     tenant = Tenant(name=body.school_name.strip(), slug=slug, kind=body.kind, county=body.county, phone=phone,
-                    email=email, plan=body.plan)
+                    email=email, plan=body.plan,
+                    trial_ends_on=now().date() + timedelta(days=get_settings().trial_days)
+                    if get_settings().trial_days > 0 else None)
     db.add(tenant)
     db.flush()
     defaults.seed_school(db, tenant, body.levels)
@@ -229,7 +231,8 @@ def me(ctx: Ctx = Depends(get_ctx)):
             "security": {"mfa_enabled": mfa_enabled(ctx.db, ctx.user.id), "signed_in_with": ctx.amr,
                          "mfa_required": ctx.role in MFA_ROLES and bool((ctx.tenant.settings or {}).get("require_mfa"))},
             "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
-                       "paybill": ctx.tenant.mpesa_shortcode}}
+                       "paybill": ctx.tenant.mpesa_shortcode},
+            "billing": ctx.billing if ctx.role not in ("parent", "learner") else {"features": ctx.billing["features"]}}
 
 
 @router.post("/use/{membership_id}")

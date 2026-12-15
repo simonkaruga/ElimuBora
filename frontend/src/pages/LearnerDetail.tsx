@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, Json } from "../api";
-import { can, FINANCE, useAuth } from "../auth";
+import { can, FINANCE, has, useAuth } from "../auth";
 import LearnerForm from "../components/LearnerForm";
 import { ReceivePayment, StkPush } from "../components/PaymentForms";
 import { Alert, Badge, Card, Empty, Field, Loading, Modal, Money, Page, Stat, Status, Tabs, useAction, useApi } from "../components/ui";
@@ -12,11 +12,12 @@ export default function LearnerDetail() {
   const { id } = useParams();
   const { me } = useAuth();
   const { data: l, error, reload } = useApi(`/learners/${id}`);
-  const { data: st, reload: reloadSt } = useApi(`/learners/${id}/statement`);
-  const [tab, setTab] = useState<"statement" | "profile" | "fees" | "attendance">("statement");
+  const { data: st, reload: reloadSt } = useApi(has(me, "fees") ? `/learners/${id}/statement` : null);
+  const [tab, setTab] = useState<"statement" | "profile" | "fees" | "attendance">(has(me, "fees") ? "statement" : "profile");
   const [modal, setModal] = useState<string | null>(null);
   if (!l) return <Loading error={error} />;
-  const fin = can(me, ...FINANCE);
+  const fees = has(me, "fees");
+  const fin = can(me, ...FINANCE) && fees;
   const refresh = () => { reload(); reloadSt(); };
   const primary = l.guardians.find((g: Json) => g.is_primary) || l.guardians[0];
   return (
@@ -27,12 +28,12 @@ export default function LearnerDetail() {
         {fin && <button className="btn primary" onClick={() => setModal("pay")}>Receive payment</button>}
       </>}>
       <div className="grid g4">
-        <Stat k="Balance" v={l.balance_cents < 0 ? `${kes(-l.balance_cents)} CR` : kes(l.balance_cents)} tone={l.balance_cents > 0 ? "bad" : "good"} />
+        {fees && <><Stat k="Balance" v={l.balance_cents < 0 ? `${kes(-l.balance_cents)} CR` : kes(l.balance_cents)} tone={l.balance_cents > 0 ? "bad" : "good"} />
         <Stat k="Billed (all time)" v={kes(st?.invoiced_cents)} />
-        <Stat k="Paid (all time)" v={kes(st?.paid_cents)} />
+        <Stat k="Paid (all time)" v={kes(st?.paid_cents)} /></>}
         <Stat k="Primary contact" v={<span style={{ fontSize: 16 }}>{primary?.full_name || "None"}</span>} s={primary ? `${primary.phone}${primary.has_app_login ? " · uses the app" : ""}` : "Add a guardian so receipts reach the parent"} />
       </div>
-      <Tabs value={tab} onChange={setTab} tabs={[["statement", "Fee statement"], ["profile", "Profile & guardians"], ["fees", "Fee options"], ["attendance", "Attendance"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={fees ? [["statement", "Fee statement"], ["profile", "Profile & guardians"], ["fees", "Fee options"], ["attendance", "Attendance"]] : [["profile", "Profile & guardians"], ["attendance", "Attendance"]]} />
       {tab === "statement" && <Statement st={st} fin={fin} learner={l} onChange={refresh} setModal={setModal} />}
       {tab === "profile" && <Profile l={l} onChange={refresh} />}
       {tab === "fees" && <FeeOptions l={l} fin={fin} onChange={refresh} />}

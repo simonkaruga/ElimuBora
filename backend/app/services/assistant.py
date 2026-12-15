@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..models import (AssistantLog, AssistantSession, AttendanceRecord, Guardian, Learner, LearnerGuardian, Payment,
                       ReportCard, Tenant, Term, WalletTxn)
 from ..util import kes, normalize_phone, now
-from . import balances, mpesa
+from . import balances, billing, mpesa
 
 SW_WORDS = {"habari", "salio", "deni", "karo", "lipa", "nilipe", "risiti", "matokeo", "mtoto", "watoto", "shule",
             "muhula", "lini", "ngapi", "nadaiwa", "naomba", "asante", "mahudhurio", "kazi", "ya", "nyumbani",
@@ -135,7 +135,7 @@ def _children(db: Session, phone: str) -> list[tuple[Learner, Tenant]]:
                       .order_by(Tenant.name, Learner.first_name)).all()
     seen, out = set(), []
     for l, t in rows:
-        if l.id not in seen:
+        if l.id not in seen and billing.allows(t, "assistant"):
             seen.add(l.id)
             out.append((l, t))
     return out

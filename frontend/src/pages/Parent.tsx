@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { cachedGet, Json } from "../api";
-import { useAuth } from "../auth";
+import { has, useAuth } from "../auth";
 import { StkPush } from "../components/PaymentForms";
 import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
 import { date, dateTime, kes } from "../format";
@@ -15,6 +15,7 @@ export default function ParentApp() {
   const [paying, setPaying] = useState<Json | null>(null);
   const load = useCallback(() => cachedGet("/parent/children").then(({ data, offline }) => { setData(data); setOffline(offline); }).catch(() => setOffline(true)), []);
   useEffect(() => { load(); }, [load]);
+  const fees = has(me, "fees");
   const others = me!.memberships.filter((m) => m.membership_id !== me!.active.membership_id);
   return (
     <div className="parent">
@@ -36,13 +37,13 @@ export default function ParentApp() {
             {data?.children.map((c: Json) => (
               <div className="card child-card" key={c.id}>
                 <div className="spread"><div><strong style={{ fontSize: 16 }}>{c.name}</strong><div className="muted small">{c.grade} {c.stream} · Adm {c.admission_no}</div></div></div>
-                <div className="muted small" style={{ marginTop: 10 }}>Fee balance</div>
-                <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div>
-                <div className="row">
-                  {c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
-                  <button className="btn" onClick={() => setChild(c)}>Statement & results</button>
+                {fees && <><div className="muted small" style={{ marginTop: 10 }}>Fee balance</div>
+                <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div></>}
+                <div className="row" style={fees ? undefined : { marginTop: 10 }}>
+                  {fees && c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
+                  <button className="btn" onClick={() => setChild(c)}>{fees ? "Statement & results" : "Results & attendance"}</button>
                 </div>
-                {data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
+                {fees && data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
               </div>
             ))}
             <Notices />
@@ -55,24 +56,27 @@ export default function ParentApp() {
 }
 
 function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
-  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning">("fees");
+  const { me } = useAuth();
+  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning">(has(me, "fees") ? "fees" : "results");
   const [learning, setLearning] = useState<Json | null>(null);
   const [wallet, setWallet] = useState<Json | null>(null);
   const [st, setSt] = useState<Json | null>(null);
   const [cards, setCards] = useState<Json[] | null>(null);
   const [att, setAtt] = useState<Json[] | null>(null);
   useEffect(() => {
-    cachedGet(`/parent/children/${child.id}/statement`).then((r) => setSt(r.data)).catch(() => undefined);
+    if (has(me, "fees")) cachedGet(`/parent/children/${child.id}/statement`).then((r) => setSt(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/report-cards`).then((r) => setCards(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
-    cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
-    cachedGet(`/lms/child/${child.id}`).then((r) => setLearning(r.data)).catch(() => undefined);
-  }, [child.id]);
+    if (has(me, "operations")) cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
+    if (has(me, "learning")) cachedGet(`/lms/child/${child.id}`).then((r) => setLearning(r.data)).catch(() => undefined);
+  }, [child.id, me]);
+  const tabs = ([["fees", "Fees", "fees"], ["results", "Report cards", ""], ["learning", "Homework", "learning"], ["attendance", "Attendance", ""], ["wallet", "Pocket money", "operations"]] as [typeof tab, string, string][])
+    .filter(([, , f]) => has(me, f)).map(([k, l]) => [k, l] as [typeof tab, string]);
   return (
     <div className="stack">
-      <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
+      <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{has(me, "fees") && child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
       <Card><strong style={{ fontSize: 16 }}>{child.name}</strong><div className="muted small">{child.grade} {child.stream}</div></Card>
-      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["learning", "Homework"], ["attendance", "Attendance"], ["wallet", "Pocket money"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={tabs} />
       {tab === "learning" && (learning ? <div className="stack"><HomeworkList items={learning.homework} readOnly />{learning.quizzes.length > 0 && <><strong>Quizzes</strong><QuizList items={learning.quizzes} /></>}</div> : <Empty>Loading…</Empty>)}
       {tab === "fees" && (st ? (
         <Card pad={false}>

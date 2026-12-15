@@ -53,6 +53,8 @@ class Tenant(Base):
     email: Mapped[str | None] = mapped_column(String(200))
     address: Mapped[str | None] = mapped_column(String(300))
     plan: Mapped[str] = mapped_column(String(20), default="core")
+    trial_ends_on: Mapped[date | None] = mapped_column(Date)  # every Complete feature, unbilled, until this day
+    pending_plan: Mapped[str | None] = mapped_column(String(20))  # a downgrade waiting for the next term
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -1272,11 +1274,12 @@ class PlatformInvoice(Base):
     """ElimuBora's bill to a school: active learners x plan price, once a term."""
 
     __tablename__ = "platform_invoices"
-    __table_args__ = (UniqueConstraint("tenant_id", "period"),)
+    __table_args__ = (UniqueConstraint("tenant_id", "period", "kind", name="uq_platform_invoice_period_kind"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
     number: Mapped[str] = mapped_column(String(30), unique=True)
     period: Mapped[str] = mapped_column(String(20))  # e.g. 2027-T1
+    kind: Mapped[str] = mapped_column(String(20), default="term", server_default="term")  # term | upgrade:<plan>
     plan: Mapped[str] = mapped_column(String(20))
     learners: Mapped[int] = mapped_column(Integer)
     rate_cents: Mapped[int] = mapped_column(BigInteger)
@@ -1284,8 +1287,56 @@ class PlatformInvoice(Base):
     issued_on: Mapped[date] = mapped_column(Date)
     due_on: Mapped[date] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(10), default="unpaid")  # unpaid | paid | void
+    paid_cents: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     paid_on: Mapped[date | None] = mapped_column(Date)
     reference: Mapped[str | None] = mapped_column(String(60))
+    reminded: Mapped[str | None] = mapped_column(String(20))  # last reminder stage sent: issued|due_soon|overdue|locked
+
+
+class PlatformPayment(Base):
+    """Money a school paid ElimuBora (M-Pesa to ElimuBora's paybill, or recorded by an admin). It clears the
+    oldest unpaid invoices first; what is left over is credit for the next invoice. A paybill payment whose
+    account number matches no school waits with no tenant until an admin assigns it."""
+
+    __tablename__ = "platform_payments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    unapplied_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    method: Mapped[str] = mapped_column(String(10))  # mpesa | bank | manual
+    reference: Mapped[str | None] = mapped_column(String(60), unique=True)
+    phone: Mapped[str | None] = mapped_column(String(20))
+    bill_ref: Mapped[str | None] = mapped_column(String(60))
+    payer_name: Mapped[str | None] = mapped_column(String(120))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    raw: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlatformAllocation(Base):
+    __tablename__ = "platform_allocations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("platform_payments.id", ondelete="CASCADE"), index=True)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("platform_invoices.id", ondelete="CASCADE"), index=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+
+
+class PlatformStkRequest(Base):
+    """An M-Pesa prompt for a school to pay ElimuBora (to ElimuBora's paybill, not the school's)."""
+
+    __tablename__ = "platform_stk_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    phone: Mapped[str] = mapped_column(String(20))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    checkout_request_id: Mapped[str] = mapped_column(String(80), unique=True)
+    merchant_request_id: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | success | failed
+    result_desc: Mapped[str | None] = mapped_column(String(300))
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("platform_payments.id"))
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AgentCommission(Base):

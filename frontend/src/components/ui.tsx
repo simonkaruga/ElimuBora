@@ -56,6 +56,7 @@ const STATUS_TONE: Record<string, "green" | "amber" | "red" | "blue"> = {
   success: "green", approved: "green", draft: "amber", present: "green", absent: "red", late: "amber", excused: "blue",
   completed: "green", unpaid: "amber", paid: "green", transferred: "amber", left: "red", alumni: "blue",
   prepared: "amber", billed: "blue", part_paid: "amber", ignored: "blue", rejected: "red", receive: "green", issue: "blue",
+  trial: "blue", past_due: "amber", locked: "red", suspended: "red", churned: "red",
   adjust: "amber", deposit: "green", spend: "blue", withdraw: "amber", tsc: "blue", bom: "green", private: "green",
 };
 

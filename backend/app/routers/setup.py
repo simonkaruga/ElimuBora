@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from ..config import get_settings
 from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
 from ..models import (AcademicYear, Competency, FeeItem, FeeStructure, Grade, GradingScheme, Learner, Membership,
                       RubricLevel, RubricScheme, Stream, Strand, SubStrand, Subject, Term, User, VoteHead)
@@ -48,11 +49,18 @@ def get_school(ctx: Ctx = Depends(require(*STAFF))):
     return _school(ctx.tenant)
 
 
+PROTECTED_SETTINGS = {"platform_status", "trial_reminded", "require_mfa"}
+
+
 @router.patch("/school")
 def update_school(body: SchoolIn, ctx: Ctx = Depends(require(*ADMIN))):
     data = body.model_dump(exclude_unset=True)
     if "settings" in data:
-        ctx.tenant.settings = {**(ctx.tenant.settings or {}), **data.pop("settings")}
+        # some settings have their own rules: suspension is ElimuBora's, two-step sign-in is the director's
+        given = {k: v for k, v in (data.pop("settings") or {}).items() if k not in PROTECTED_SETTINGS}
+        ctx.tenant.settings = {**(ctx.tenant.settings or {}), **given}
+    if data.get("mpesa_shortcode") and data["mpesa_shortcode"].strip() == get_settings().platform_paybill:
+        raise HTTPException(422, "That is ElimuBora's own paybill. Enter the school's paybill.")
     for k, v in data.items():
         setattr(ctx.tenant, k, v or None)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.updated", "tenant", ctx.tenant_id, **data)

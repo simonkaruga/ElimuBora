@@ -454,9 +454,11 @@ def onboarding(ctx: Ctx = Depends(require(*STAFF))):
          "/learners"),
         ("staff", "Staff invited", count(Membership, Membership.role.in_(STAFF)) > 1, "/setup"),
         ("mpesa", "M-Pesa paybill connected", bool(t.mpesa_shortcode), "/setup"),
-        ("invoices", "First invoices issued", count(Invoice) > 0, "/invoices"),
+        ("invoices", "First invoices issued", count(Invoice) > 0, "/fees"),
         ("payment", "First payment received", count(Payment, Payment.status == "matched") > 0, "/payments"),
     ]
+    if "fees" not in ctx.billing["features"]:  # not in the school's plan: not something left to do
+        steps = [s for s in steps if s[0] not in ("fees", "mpesa", "invoices", "payment")]
     out = [{"key": k, "label": label, "done": done, "link": link} for k, label, done, link in steps]
     done = sum(1 for s in out if s["done"])
     return {"steps": out, "done": done, "total": len(out), "complete": done == len(out)}
