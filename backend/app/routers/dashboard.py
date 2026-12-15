@@ -1,0 +1,96 @@
+from datetime import date, datetime, time, timedelta, timezone
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import func, select
+
+from ..deps import STAFF, Ctx, require
+from ..models import AuditLog, Learner, Message, Payment, Tenant, Term, User
+from ..services import balances
+from .academics import completion
+from .attendance import summary
+from .compliance import capitation
+
+router = APIRouter(prefix="/api", tags=["dashboard"])
+
+
+@router.get("/dashboard")
+def dashboard(ctx: Ctx = Depends(require(*STAFF))):
+    """The principal's morning screen."""
+    db, t = ctx.db, ctx.tenant_id
+    today = date.today()
+    start_today = datetime.combine(today, time.min, timezone.utc)
+    term = db.scalar(select(Term).where(Term.tenant_id == t, Term.is_current))
+    term_start = datetime.combine(term.start_date if term else today.replace(day=1), time.min, timezone.utc)
+
+    def collected(since):
+        return int(db.scalar(select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(
+            Payment.tenant_id == t, Payment.status == "matched", Payment.received_at >= since)) or 0)
+
+    bals = balances.balances_for(db, t)
+    active = db.scalar(select(func.count()).where(Learner.tenant_id == t, Learner.status == "active")) or 0
+    out = {
+        "school": ctx.tenant.name, "term": f"{term.name} {term.academic_year.year}" if term else None,
+        "term_id": term.id if term else None, "learners": active,
+        "collected_today_cents": collected(start_today), "collected_term_cents": collected(term_start),
+        "outstanding_cents": sum(v for v in bals.values() if v > 0),
+        "learners_owing": sum(1 for v in bals.values() if v > 0),
+        "unmatched_count": db.scalar(select(func.count()).where(Payment.tenant_id == t,
+                                                                Payment.status == "unmatched")) or 0,
+        "sms_spend_term_cents": int(db.scalar(select(func.coalesce(func.sum(Message.cost_cents), 0)).where(
+            Message.tenant_id == t, Message.created_at >= term_start)) or 0),
+    }
+    att = summary(today, ctx)
+    out["attendance"] = {"rate": att["rate"], "streams_done": att["streams_done"],
+                         "streams_total": att["streams_total"]}
+    if term:
+        out["assessment_completion"] = completion(term.id, ctx)["percent"]
+        if ctx.role in ("director", "principal", "bursar", "deputy"):
+            cap = capitation(term.id, ctx)
+            out["capitation"] = {"expected_cents": cap["expected_cents"], "received_cents": cap["received_cents"],
+                                 "shortfall_cents": cap["shortfall_cents"]}
+    trend = []
+    for i in range(13, -1, -1):
+        d = today - timedelta(days=i)
+        s = datetime.combine(d, time.min, timezone.utc)
+        amt = db.scalar(select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(
+            Payment.tenant_id == t, Payment.status == "matched", Payment.received_at >= s,
+            Payment.received_at < s + timedelta(days=1))) or 0
+        trend.append({"day": d, "amount_cents": int(amt)})
+    out["collections_trend"] = trend
+    return out
+
+
+@router.get("/group")
+def group_view(ctx: Ctx = Depends(require("director"))):
+    """All schools this director runs, on one screen."""
+    ids = [m.tenant_id for m in ctx.user.memberships if m.role == "director" and m.is_active]
+    out = []
+    for tenant in ctx.db.scalars(select(Tenant).where(Tenant.id.in_(ids))):
+        bals = balances.balances_for(ctx.db, tenant.id)
+        term = ctx.db.scalar(select(Term).where(Term.tenant_id == tenant.id, Term.is_current))
+        since = datetime.combine(term.start_date if term else date.today().replace(day=1), time.min, timezone.utc)
+        out.append({"tenant_id": tenant.id, "school": tenant.name,
+                    "learners": ctx.db.scalar(select(func.count()).where(Learner.tenant_id == tenant.id,
+                                                                         Learner.status == "active")),
+                    "collected_term_cents": int(ctx.db.scalar(select(func.coalesce(func.sum(Payment.amount_cents), 0))
+                                                              .where(Payment.tenant_id == tenant.id,
+                                                                     Payment.status == "matched",
+                                                                     Payment.received_at >= since)) or 0),
+                    "outstanding_cents": sum(v for v in bals.values() if v > 0)})
+    return out
+
+
+@router.get("/audit")
+def audit_log(entity: str | None = None, entity_id: int | None = None, limit: int = 100, offset: int = 0,
+              ctx: Ctx = Depends(require("director", "principal", "bursar"))):
+    q = select(AuditLog, User).outerjoin(User, User.id == AuditLog.user_id).where(AuditLog.tenant_id == ctx.tenant_id)
+    if entity:
+        q = q.where(AuditLog.entity == entity)
+    if entity_id:
+        q = q.where(AuditLog.entity_id == entity_id)
+    rows = ctx.db.execute(q.order_by(AuditLog.id.desc()).limit(min(limit, 500)).offset(offset)).all()
+    return [{"id": a.id, "at": a.at, "user": u.full_name if u else "System", "action": a.action,
+             "entity": a.entity, "entity_id": a.entity_id, "data": a.data} for a, u in rows]
+
+
+

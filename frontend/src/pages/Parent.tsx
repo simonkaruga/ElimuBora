@@ -1,0 +1,98 @@
+import { useCallback, useEffect, useState } from "react";
+import { cachedGet, Json } from "../api";
+import { useAuth } from "../auth";
+import { StkPush } from "../components/PaymentForms";
+import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
+import { date, dateTime, kes } from "../format";
+import { ReportCardView } from "./ReportCards";
+
+export default function ParentApp() {
+  const { me, signOut } = useAuth();
+  const [data, setData] = useState<Json | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [child, setChild] = useState<Json | null>(null);
+  const [paying, setPaying] = useState<Json | null>(null);
+  const load = useCallback(() => cachedGet("/parent/children").then(({ data, offline }) => { setData(data); setOffline(offline); }).catch(() => setOffline(true)), []);
+  useEffect(() => { load(); }, [load]);
+  const others = me!.memberships.filter((m) => m.membership_id !== me!.active.membership_id);
+  return (
+    <div className="parent">
+      <div className="parent-top">
+        <div className="spread">
+          <div className="row"><img src="/icon.svg" width={28} alt="" /><strong>{data?.school.name || me!.school.name}</strong></div>
+          <button className="btn sm" style={{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.3)" }} onClick={signOut}>Sign out</button>
+        </div>
+        <div style={{ marginTop: 14, opacity: 0.85 }}>Hello, {me!.user.full_name.split(" ")[0]}</div>
+      </div>
+      <div className="parent-body stack">
+        {offline && <Alert tone="warn">You are offline. Showing the last balances saved on this phone.</Alert>}
+        {others.length > 0 && <Alert tone="info">You also have children at {others.map((o) => o.school).join(", ")}. Sign out and in again to switch.</Alert>}
+        {child ? (
+          <ChildView child={child} onBack={() => setChild(null)} onPay={() => setPaying(child)} />
+        ) : (
+          <>
+            {data?.children.length === 0 && <Card><Empty>No children linked to your number yet. Ask the school office.</Empty></Card>}
+            {data?.children.map((c: Json) => (
+              <div className="card child-card" key={c.id}>
+                <div className="spread"><div><strong style={{ fontSize: 16 }}>{c.name}</strong><div className="muted small">{c.grade} {c.stream} · Adm {c.admission_no}</div></div></div>
+                <div className="muted small" style={{ marginTop: 10 }}>Fee balance</div>
+                <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div>
+                <div className="row">
+                  {c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
+                  <button className="btn" onClick={() => setChild(c)}>Statement & results</button>
+                </div>
+                {data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
+              </div>
+            ))}
+            <Notices />
+          </>
+        )}
+      </div>
+      {paying && <StkPush learner={paying} endpoint="/parent/pay" onClose={() => { setPaying(null); load(); }} onDone={load} />}
+    </div>
+  );
+}
+
+function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
+  const [tab, setTab] = useState<"fees" | "results" | "attendance">("fees");
+  const [st, setSt] = useState<Json | null>(null);
+  const [cards, setCards] = useState<Json[] | null>(null);
+  const [att, setAtt] = useState<Json[] | null>(null);
+  useEffect(() => {
+    cachedGet(`/parent/children/${child.id}/statement`).then((r) => setSt(r.data)).catch(() => undefined);
+    cachedGet(`/parent/children/${child.id}/report-cards`).then((r) => setCards(r.data)).catch(() => undefined);
+    cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
+  }, [child.id]);
+  return (
+    <div className="stack">
+      <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
+      <Card><strong style={{ fontSize: 16 }}>{child.name}</strong><div className="muted small">{child.grade} {child.stream}</div></Card>
+      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["attendance", "Attendance"]]} />
+      {tab === "fees" && (st ? (
+        <Card pad={false}>
+          <table><tbody>{[...st.entries].reverse().map((e: Json) => (
+            <tr key={`${e.type}${e.id}`} style={e.status === "voided" ? { opacity: 0.5 } : undefined}>
+              <td><div>{e.description}</div><div className="muted small">{date(e.date)} · {e.ref}</div></td>
+              <td className="num">{e.debit_cents ? <span className="owe">{kes(e.debit_cents)}</span> : <span className="credit">−{kes(e.credit_cents)}</span>}</td>
+            </tr>
+          ))}</tbody></table>
+        </Card>
+      ) : <Empty>Loading…</Empty>)}
+      {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" />) : <Empty>Loading…</Empty>)}
+      {tab === "attendance" && (att ? (
+        <Card pad={false}>{att.length === 0 ? <Empty>No attendance yet.</Empty> : <table><tbody>{att.map((a) => <tr key={a.day}><td>{date(a.day)}</td><td><Status s={a.status} /></td></tr>)}</tbody></table>}</Card>
+      ) : <Empty>Loading…</Empty>)}
+    </div>
+  );
+}
+
+function Notices() {
+  const [n, setN] = useState<Json[] | null>(null);
+  useEffect(() => { cachedGet("/parent/notices").then((r) => setN(r.data)).catch(() => undefined); }, []);
+  if (!n || n.length === 0) return null;
+  return (
+    <Card title="Notices" pad={false}>
+      {n.map((x) => <div key={x.id} style={{ padding: "12px 20px", borderBottom: "1px solid var(--line-2)" }}><strong>{x.title}</strong> <span className="muted small">{dateTime(x.created_at)}</span><div>{x.body}</div></div>)}
+    </Card>
+  );
+}

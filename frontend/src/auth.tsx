@@ -1,0 +1,61 @@
+import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from "react";
+import { api, Json, session } from "./api";
+
+export type Me = {
+  user: { id: number; full_name: string; phone: string; email: string | null };
+  active: { membership_id: number; tenant_id: number; school: string; role: string };
+  memberships: { membership_id: number; tenant_id: number; school: string; role: string }[];
+  school: { id: number; name: string; kind: string; paybill: string | null };
+};
+
+type Ctx = { me: Me | null; loading: boolean; refresh: () => Promise<void>; signIn: (res: Json) => Promise<boolean>; signOut: () => void };
+const AuthCtx = createContext<Ctx>(null as unknown as Ctx);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [me, setMe] = useState<Me | null>(null);
+  const [loading, setLoading] = useState(true);
+  const refresh = useCallback(async () => {
+    if (!session.token) {
+      setMe(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const m = await api<Me>("/auth/me");
+      setMe(m);
+      localStorage.setItem("eb_me", JSON.stringify(m));
+    } catch (e) {
+      const cached = localStorage.getItem("eb_me"); // offline: keep the last known session
+      if (cached && !navigator.onLine) setMe(JSON.parse(cached));
+      else setMe(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+  /** Returns false when the user must still choose a school. */
+  const signIn = useCallback(async (res: Json) => {
+    if (res.token) {
+      session.set(res.token);
+      await refresh();
+      return true;
+    }
+    return false;
+  }, [refresh]);
+  const signOut = useCallback(() => {
+    session.clear();
+    localStorage.removeItem("eb_me");
+    setMe(null);
+    location.href = "/login";
+  }, []);
+  return <AuthCtx.Provider value={{ me, loading, refresh, signIn, signOut }}>{children}</AuthCtx.Provider>;
+}
+
+export const useAuth = () => useContext(AuthCtx);
+
+export const can = (me: Me | null, ...roles: string[]) => !!me && roles.includes(me.active.role);
+export const FINANCE = ["director", "principal", "bursar"];
+export const ADMIN = ["director", "principal"];
+export const ACADEMIC = ["director", "principal", "deputy", "teacher"];

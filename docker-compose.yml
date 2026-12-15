@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: elimubora
+      POSTGRES_USER: elimubora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-elimubora}
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U elimubora"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment:
+      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora:${POSTGRES_PASSWORD:-elimubora}@db:5432/elimubora
+      ELIMU_SECRET_KEY: ${ELIMU_SECRET_KEY:-dev-secret-change-me-before-going-live-0000}
+      ELIMU_DEBUG: ${ELIMU_DEBUG:-true}
+      ELIMU_MPESA_ENV: ${ELIMU_MPESA_ENV:-simulate}
+      ELIMU_SMS_PROVIDER: ${ELIMU_SMS_PROVIDER:-console}
+    depends_on:
+      db: { condition: service_healthy }
+
+  frontend:
+    build: ./frontend
+    ports: ["8088:80"]
+    depends_on: [backend]
+
+volumes:
+  dbdata:

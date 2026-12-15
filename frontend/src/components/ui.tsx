@@ -1,0 +1,181 @@
+import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { api, Json } from "../api";
+import { kes } from "../format";
+
+export function Page({ title, sub, actions, children }: { title: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <div>
+      <div className="page-head">
+        <div>
+          <h1>{title}</h1>
+          {sub && <p>{sub}</p>}
+        </div>
+        {actions && <div className="toolbar no-print">{actions}</div>}
+      </div>
+      <div className="stack">{children}</div>
+    </div>
+  );
+}
+
+export function Card({ title, actions, children, pad = true }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; pad?: boolean }) {
+  return (
+    <div className="card">
+      {(title || actions) && (
+        <div className="card-head">
+          <h2>{title}</h2>
+          {actions && <div className="toolbar">{actions}</div>}
+        </div>
+      )}
+      <div className={pad ? "card-pad" : ""}>{children}</div>
+    </div>
+  );
+}
+
+export function Stat({ k, v, s, tone }: { k: string; v: ReactNode; s?: ReactNode; tone?: "good" | "warn" | "bad" }) {
+  return (
+    <div className={`card stat ${tone || ""}`}>
+      <div className="k">{k}</div>
+      <div className="v">{v}</div>
+      {s && <div className="s">{s}</div>}
+    </div>
+  );
+}
+
+export function Money({ cents, owe }: { cents: number | null | undefined; owe?: boolean }) {
+  const cls = owe && cents ? (cents > 0 ? "owe" : "credit") : "";
+  return <span className={`num ${cls}`}>{owe && cents !== null && cents !== undefined && cents < 0 ? `${kes(-cents)} CR` : kes(cents)}</span>;
+}
+
+export function Badge({ tone, children }: { tone?: "green" | "amber" | "red" | "blue"; children: ReactNode }) {
+  return <span className={`badge ${tone || ""}`}>{children}</span>;
+}
+
+const STATUS_TONE: Record<string, "green" | "amber" | "red" | "blue"> = {
+  matched: "green", unmatched: "amber", voided: "red", open: "blue", void: "red", sent: "green", delivered: "green",
+  failed: "red", queued: "amber", active: "green", fulfilled: "green", overdue: "red", cancelled: "red", pending: "amber",
+  success: "green", approved: "green", draft: "amber", present: "green", absent: "red", late: "amber", excused: "blue",
+  completed: "green", unpaid: "amber", paid: "green", transferred: "amber", left: "red", alumni: "blue",
+};
+
+export function Status({ s }: { s: string }) {
+  return <Badge tone={STATUS_TONE[s]}>{s.replace(/_/g, " ")}</Badge>;
+}
+
+export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-label={title}>
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button className="btn ghost sm" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-foot">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Field({ label, children, full, hint }: { label: string; children: ReactNode; full?: boolean; hint?: ReactNode }) {
+  return (
+    <label className={`field ${full ? "full" : ""}`}>
+      {label}
+      {children}
+      {hint && <span className="muted small" style={{ fontWeight: 400 }}>{hint}</span>}
+    </label>
+  );
+}
+
+export function Alert({ tone = "info", children }: { tone?: "error" | "ok" | "info" | "warn"; children: ReactNode }) {
+  return <div className={`alert ${tone}`}>{children}</div>;
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty">{children}</div>;
+}
+
+export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; onChange: (v: T) => void; tabs: [T, ReactNode][] }) {
+  return (
+    <div className="tabs no-print">
+      {tabs.map(([k, l]) => (
+        <button key={k} className={value === k ? "on" : ""} onClick={() => onChange(k)}>{l}</button>
+      ))}
+    </div>
+  );
+}
+
+/** Load data from the API; reload() refetches. */
+export function useApi<T = Json>(path: string | null, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    if (!path) return;
+    const n = ++seq.current;
+    setLoading(true);
+    try {
+      const d = await api<T>(path);
+      if (n === seq.current) {
+        setData(d);
+        setError(null);
+      }
+    } catch (e) {
+      if (n === seq.current) setError((e as Error).message);
+    } finally {
+      if (n === seq.current) setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, ...deps]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  return { data, error, loading, reload: load, setData };
+}
+
+let toastTimer: number | undefined;
+export function toast(message: string, error = false) {
+  document.querySelectorAll(".toast").forEach((t) => t.remove());
+  const el = document.createElement("div");
+  el.className = `toast ${error ? "error" : ""}`;
+  el.textContent = message;
+  document.body.appendChild(el);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.remove(), error ? 6000 : 3500);
+}
+
+/** Wrap an async action: shows errors as a toast, success message optional, and tracks busy state. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const run = useCallback(async <T,>(fn: () => Promise<T>, ok?: string | ((r: T) => string)): Promise<T | undefined> => {
+    setBusy(true);
+    try {
+      const r = await fn();
+      if (ok) toast(typeof ok === "function" ? ok(r) : ok);
+      return r;
+    } catch (e) {
+      toast((e as Error).message, true);
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  return { busy, run };
+}
+
+export function Loading({ error }: { error?: string | null }) {
+  return error ? <Alert tone="error">{error}</Alert> : <div className="muted" style={{ padding: 24 }}>Loading…</div>;
+}
+
+export function Meter({ pct, tone }: { pct: number | null | undefined; tone?: "amber" }) {
+  return (
+    <div className={`meter ${tone || ""}`}>
+      <i style={{ width: `${Math.max(0, Math.min(100, pct || 0))}%` }} />
+    </div>
+  );
+}

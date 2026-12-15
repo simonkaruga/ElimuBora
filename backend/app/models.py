@@ -1,0 +1,720 @@
+"""ElimuBora data model.
+
+Rules that hold everywhere:
+- Every school-owned row carries tenant_id; every query is scoped by it (see deps.Ctx).
+- Money is integer cents in KES (columns end in _cents).
+- History is appended, not overwritten: enrollments per term, voided (never deleted) payments,
+  reversing journal entries, frozen report-card snapshots.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def tenant_fk() -> Mapped[int]:
+    return mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+
+
+# --------------------------------------------------------------------------- tenancy
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    slug: Mapped[str] = mapped_column(String(80), unique=True)
+    kind: Mapped[str] = mapped_column(String(20), default="private")  # private | public
+    county: Mapped[str | None] = mapped_column(String(80))
+    uic: Mapped[str | None] = mapped_column(String(40))  # KEMIS institution code
+    mpesa_shortcode: Mapped[str | None] = mapped_column(String(20), unique=True)
+    sms_sender_id: Mapped[str | None] = mapped_column(String(20))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    email: Mapped[str | None] = mapped_column(String(200))
+    address: Mapped[str | None] = mapped_column(String(300))
+    plan: Mapped[str] = mapped_column(String(20), default="core")
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Branch(Base):
+    __tablename__ = "branches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(20), unique=True)
+    email: Mapped[str | None] = mapped_column(String(200), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(200))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    memberships: Mapped[list[Membership]] = relationship(back_populates="user")
+
+
+ROLES = ("director", "principal", "deputy", "bursar", "teacher", "staff", "parent", "learner")
+
+
+class Membership(Base):
+    """A user's role in one school. A parent with children in two schools has two memberships."""
+
+    __tablename__ = "memberships"
+    __table_args__ = (UniqueConstraint("user_id", "tenant_id", "role"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"))
+    role: Mapped[str] = mapped_column(String(20))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    user: Mapped[User] = relationship(back_populates="memberships")
+    tenant: Mapped[Tenant] = relationship()
+
+
+class OtpCode(Base):
+    __tablename__ = "otp_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(String(20), index=True)
+    code_hash: Mapped[str] = mapped_column(String(200))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    channels: Mapped[str] = mapped_column(String(40), default="sms")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(80))
+    entity: Mapped[str] = mapped_column(String(60))
+    entity_id: Mapped[int | None] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Counter(Base):
+    """Per-school sequences for receipt and invoice numbers."""
+
+    __tablename__ = "counters"
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+# --------------------------------------------------------------------------- academic calendar
+
+class AcademicYear(Base):
+    __tablename__ = "academic_years"
+    __table_args__ = (UniqueConstraint("tenant_id", "year"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    year: Mapped[int] = mapped_column(Integer)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Term(Base):
+    __tablename__ = "terms"
+    __table_args__ = (UniqueConstraint("tenant_id", "academic_year_id", "number"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    academic_year_id: Mapped[int] = mapped_column(ForeignKey("academic_years.id", ondelete="CASCADE"))
+    number: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(40))
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False)
+    academic_year: Mapped[AcademicYear] = relationship()
+
+
+LEVELS = ("pre_primary", "primary", "junior", "senior", "legacy")
+
+
+class Grade(Base):
+    __tablename__ = "grades"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(40))
+    level: Mapped[str] = mapped_column(String(20))
+    order: Mapped[int] = mapped_column(Integer, default=0)
+    streams: Mapped[list[Stream]] = relationship(back_populates="grade", order_by="Stream.name")
+
+
+class Stream(Base):
+    __tablename__ = "streams"
+    __table_args__ = (UniqueConstraint("tenant_id", "grade_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(40))
+    class_teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    grade: Mapped[Grade] = relationship(back_populates="streams")
+
+
+class Subject(Base):
+    """A subject (8-4-4/IGCSE) or a CBE learning area."""
+
+    __tablename__ = "subjects"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    code: Mapped[str] = mapped_column(String(20))
+    levels: Mapped[str] = mapped_column(String(120), default="")  # comma list of LEVELS
+    order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# --------------------------------------------------------------------------- people
+
+class Learner(Base):
+    __tablename__ = "learners"
+    __table_args__ = (UniqueConstraint("tenant_id", "admission_no"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"))
+    admission_no: Mapped[str] = mapped_column(String(40))
+    first_name: Mapped[str] = mapped_column(String(80))
+    middle_name: Mapped[str | None] = mapped_column(String(80))
+    last_name: Mapped[str] = mapped_column(String(80))
+    gender: Mapped[str | None] = mapped_column(String(10))
+    dob: Mapped[date | None] = mapped_column(Date)
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id"))
+    stream_id: Mapped[int | None] = mapped_column(ForeignKey("streams.id"))
+    pathway: Mapped[str | None] = mapped_column(String(40))  # senior school: STEM, Social Sciences, Arts & Sports
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active|transferred|left|alumni
+    upi: Mapped[str | None] = mapped_column(String(20))
+    birth_cert_no: Mapped[str | None] = mapped_column(String(30))
+    assessment_no: Mapped[str | None] = mapped_column(String(30))
+    nationality: Mapped[str | None] = mapped_column(String(40), default="Kenyan")
+    is_boarder: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_capitation_eligible: Mapped[bool] = mapped_column(Boolean, default=True)
+    medical_notes: Mapped[str | None] = mapped_column(Text)
+    admitted_on: Mapped[date | None] = mapped_column(Date)
+    left_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    grade: Mapped[Grade | None] = relationship()
+    stream: Mapped[Stream | None] = relationship()
+    guardian_links: Mapped[list[LearnerGuardian]] = relationship(back_populates="learner", cascade="all, delete-orphan")
+
+    @property
+    def full_name(self) -> str:
+        return " ".join(p for p in (self.first_name, self.middle_name, self.last_name) if p)
+
+
+class Guardian(Base):
+    __tablename__ = "guardians"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str] = mapped_column(String(20), index=True)
+    alt_phone: Mapped[str | None] = mapped_column(String(20))
+    email: Mapped[str | None] = mapped_column(String(200))
+    relationship_to_learner: Mapped[str | None] = mapped_column("relationship", String(40))
+    id_number: Mapped[str | None] = mapped_column(String(30))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class LearnerGuardian(Base):
+    __tablename__ = "learner_guardians"
+    __table_args__ = (UniqueConstraint("learner_id", "guardian_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    guardian_id: Mapped[int] = mapped_column(ForeignKey("guardians.id", ondelete="CASCADE"), index=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=True)
+    learner: Mapped[Learner] = relationship(back_populates="guardian_links")
+    guardian: Mapped[Guardian] = relationship()
+
+
+class Enrollment(Base):
+    """Which grade and stream a learner was in for a term. Appended, never edited."""
+
+    __tablename__ = "enrollments"
+    __table_args__ = (UniqueConstraint("learner_id", "term_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"))
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id"))
+    stream_id: Mapped[int | None] = mapped_column(ForeignKey("streams.id"))
+
+
+# --------------------------------------------------------------------------- fees
+
+class VoteHead(Base):
+    __tablename__ = "vote_heads"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    code: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(120))
+    priority: Mapped[int] = mapped_column(Integer, default=100)  # lower is paid first
+    is_optional: Mapped[bool] = mapped_column(Boolean, default=False)  # transport, lunch, boarding
+
+
+class FeeStructure(Base):
+    __tablename__ = "fee_structures"
+    __table_args__ = (UniqueConstraint("tenant_id", "term_id", "grade_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(120))
+    items: Mapped[list[FeeItem]] = relationship(back_populates="structure", cascade="all, delete-orphan")
+
+
+class FeeItem(Base):
+    __tablename__ = "fee_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    structure_id: Mapped[int] = mapped_column(ForeignKey("fee_structures.id", ondelete="CASCADE"))
+    vote_head_id: Mapped[int] = mapped_column(ForeignKey("vote_heads.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    structure: Mapped[FeeStructure] = relationship(back_populates="items")
+    vote_head: Mapped[VoteHead] = relationship()
+
+
+class LearnerOptionalItem(Base):
+    """A learner who takes an optional vote head (transport, lunch, boarding) every term."""
+
+    __tablename__ = "learner_optional_items"
+    __table_args__ = (UniqueConstraint("learner_id", "vote_head_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"))
+    vote_head_id: Mapped[int] = mapped_column(ForeignKey("vote_heads.id", ondelete="CASCADE"))
+
+
+class Discount(Base):
+    """A standing reduction on a learner's invoice: sibling, staff child, scholarship."""
+
+    __tablename__ = "discounts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    term_id: Mapped[int | None] = mapped_column(ForeignKey("terms.id"))  # null = every term
+    name: Mapped[str] = mapped_column(String(120))
+    amount_cents: Mapped[int | None] = mapped_column(BigInteger)
+    percent: Mapped[float | None] = mapped_column(Float)
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))  # null = whole invoice
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    term_id: Mapped[int | None] = mapped_column(ForeignKey("terms.id"))
+    number: Mapped[str] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(20), default="term")  # term | opening_balance | adhoc
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    total_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open | void
+    memo: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    lines: Mapped[list[InvoiceLine]] = relationship(back_populates="invoice", cascade="all, delete-orphan")
+    term: Mapped[Term | None] = relationship()
+
+
+class InvoiceLine(Base):
+    __tablename__ = "invoice_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("invoices.id", ondelete="CASCADE"), index=True)
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    description: Mapped[str] = mapped_column(String(200))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)  # negative for discounts
+    invoice: Mapped[Invoice] = relationship(back_populates="lines")
+    vote_head: Mapped[VoteHead | None] = relationship()
+
+
+# --------------------------------------------------------------------------- payments
+
+PAYMENT_METHODS = ("mpesa", "bank", "eft", "cash", "cheque", "in_kind", "bursary", "grant", "ecitizen")
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+    __table_args__ = (
+        # Idempotency: one row per provider transaction (M-Pesa TransID, bank ref, cheque no).
+        Index("uq_payment_ref", "tenant_id", "method", "reference", unique=True,
+              postgresql_where="reference IS NOT NULL"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="receipt")  # receipt | refund
+    method: Mapped[str] = mapped_column(String(20))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)  # negative for refunds
+    reference: Mapped[str | None] = mapped_column(String(80))
+    bill_ref: Mapped[str | None] = mapped_column(String(80))  # what the payer typed as account number
+    payer_name: Mapped[str | None] = mapped_column(String(200))
+    payer_phone: Mapped[str | None] = mapped_column(String(20), index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    receipt_no: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20), default="matched")  # matched | unmatched | voided
+    match_source: Mapped[str | None] = mapped_column(String(20))  # auto | manual | suggestion
+    in_kind_description: Mapped[str | None] = mapped_column(String(300))
+    notes: Mapped[str | None] = mapped_column(String(500))
+    void_reason: Mapped[str | None] = mapped_column(String(300))
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    raw_payload: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    learner: Mapped[Learner | None] = relationship()
+
+
+class PaymentAllocation(Base):
+    """How a payment was spread across invoice lines (and so vote heads). Derived; rebuilt on change."""
+
+    __tablename__ = "payment_allocations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="CASCADE"), index=True)
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("invoices.id", ondelete="CASCADE"), index=True)
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+
+
+class StkRequest(Base):
+    __tablename__ = "stk_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id"))
+    phone: Mapped[str] = mapped_column(String(20))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    checkout_request_id: Mapped[str] = mapped_column(String(80), unique=True)
+    merchant_request_id: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | success | failed
+    result_desc: Mapped[str | None] = mapped_column(String(300))
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"))
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PaymentPlan(Base):
+    __tablename__ = "payment_plans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    total_cents: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | completed | cancelled
+    notes: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    instalments: Mapped[list[PaymentPlanInstalment]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", order_by="PaymentPlanInstalment.due_on")
+
+
+class PaymentPlanInstalment(Base):
+    __tablename__ = "payment_plan_instalments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("payment_plans.id", ondelete="CASCADE"))
+    due_on: Mapped[date] = mapped_column(Date)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    plan: Mapped[PaymentPlan] = relationship(back_populates="instalments")
+
+
+class Pledge(Base):
+    __tablename__ = "pledges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    due_on: Mapped[date] = mapped_column(Date)
+    pledged_by: Mapped[str | None] = mapped_column(String(200))
+    notes: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- ledger
+
+class Account(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    code: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(120))
+    type: Mapped[str] = mapped_column(String(20))  # asset | liability | equity | income | expense
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    entry_date: Mapped[date] = mapped_column(Date, index=True)
+    memo: Mapped[str] = mapped_column(String(300))
+    source_type: Mapped[str] = mapped_column(String(30))
+    source_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    lines: Mapped[list[JournalLine]] = relationship(back_populates="entry", cascade="all, delete-orphan")
+
+
+class JournalLine(Base):
+    __tablename__ = "journal_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id", ondelete="CASCADE"), index=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), index=True)
+    debit_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    credit_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    entry: Mapped[JournalEntry] = relationship(back_populates="lines")
+    account: Mapped[Account] = relationship()
+
+
+# --------------------------------------------------------------------------- communication
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[str] = mapped_column(String(20), default="sms")  # sms | whatsapp | in_app
+    to_phone: Mapped[str] = mapped_column(String(20))
+    body: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(30), default="general")  # receipt|reminder|otp|absence|notice
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|sent|delivered|failed
+    cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    provider_ref: Mapped[str | None] = mapped_column(String(120), index=True)
+    error: Mapped[str | None] = mapped_column(String(300))
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Notice(Base):
+    __tablename__ = "notices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id"))  # null = whole school
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- attendance
+
+class AttendanceRecord(Base):
+    __tablename__ = "attendance_records"
+    __table_args__ = (UniqueConstraint("learner_id", "day"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    stream_id: Mapped[int | None] = mapped_column(ForeignKey("streams.id"))
+    day: Mapped[date] = mapped_column(Date, index=True)
+    status: Mapped[str] = mapped_column(String(10))  # present | absent | late | excused
+    note: Mapped[str | None] = mapped_column(String(200))
+    marked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+# --------------------------------------------------------------------------- CBE curriculum and assessment
+
+class Strand(Base):
+    __tablename__ = "strands"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    order: Mapped[int] = mapped_column(Integer, default=0)
+    sub_strands: Mapped[list[SubStrand]] = relationship(back_populates="strand", cascade="all, delete-orphan")
+
+
+class SubStrand(Base):
+    __tablename__ = "sub_strands"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    strand_id: Mapped[int] = mapped_column(ForeignKey("strands.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    learning_outcome: Mapped[str | None] = mapped_column(Text)
+    strand: Mapped[Strand] = relationship(back_populates="sub_strands")
+
+
+class Competency(Base):
+    __tablename__ = "competencies"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+
+
+class RubricScheme(Base):
+    """Rubric levels are data, versioned: a KICD/KNEC change creates a new version, not an edit."""
+
+    __tablename__ = "rubric_schemes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    levels: Mapped[list[RubricLevel]] = relationship(
+        back_populates="scheme", cascade="all, delete-orphan", order_by="RubricLevel.points.desc()")
+
+
+class RubricLevel(Base):
+    __tablename__ = "rubric_levels"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheme_id: Mapped[int] = mapped_column(ForeignKey("rubric_schemes.id", ondelete="CASCADE"))
+    code: Mapped[str] = mapped_column(String(10))
+    label: Mapped[str] = mapped_column(String(80))
+    points: Mapped[int] = mapped_column(Integer)
+    min_percent: Mapped[float] = mapped_column(Float, default=0)
+    descriptor: Mapped[str | None] = mapped_column(String(300))
+    scheme: Mapped[RubricScheme] = relationship(back_populates="levels")
+
+
+class AssessmentTask(Base):
+    __tablename__ = "assessment_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"))
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    sub_strand_id: Mapped[int | None] = mapped_column(ForeignKey("sub_strands.id", ondelete="SET NULL"))
+    scheme_id: Mapped[int] = mapped_column(ForeignKey("rubric_schemes.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20), default="formative")  # formative | summative | sba
+    task_date: Mapped[date] = mapped_column(Date)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class AssessmentResult(Base):
+    __tablename__ = "assessment_results"
+    __table_args__ = (UniqueConstraint("task_id", "learner_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    task_id: Mapped[int] = mapped_column(ForeignKey("assessment_tasks.id", ondelete="CASCADE"), index=True)
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    rubric_level_id: Mapped[int] = mapped_column(ForeignKey("rubric_levels.id"))
+    comment: Mapped[str | None] = mapped_column(String(500))
+    entered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    rubric_level: Mapped[RubricLevel] = relationship()
+
+
+class GradingScheme(Base):
+    __tablename__ = "grading_schemes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20))  # cbe | 844 | igcse
+    bands: Mapped[list[GradeBand]] = relationship(
+        back_populates="scheme", cascade="all, delete-orphan", order_by="GradeBand.min_score.desc()")
+
+
+class GradeBand(Base):
+    __tablename__ = "grade_bands"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scheme_id: Mapped[int] = mapped_column(ForeignKey("grading_schemes.id", ondelete="CASCADE"))
+    min_score: Mapped[float] = mapped_column(Float)
+    label: Mapped[str] = mapped_column(String(10))
+    points: Mapped[float] = mapped_column(Float)
+    remark: Mapped[str | None] = mapped_column(String(80))
+    scheme: Mapped[GradingScheme] = relationship(back_populates="bands")
+
+
+class Exam(Base):
+    __tablename__ = "exams"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"))
+    grading_scheme_id: Mapped[int] = mapped_column(ForeignKey("grading_schemes.id"))
+    name: Mapped[str] = mapped_column(String(120))
+    out_of: Mapped[float] = mapped_column(Float, default=100)
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Mark(Base):
+    __tablename__ = "marks"
+    __table_args__ = (UniqueConstraint("exam_id", "learner_id", "subject_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"), index=True)
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    score: Mapped[float] = mapped_column(Float)
+    entered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class ReportCard(Base):
+    """A frozen snapshot: later mark edits do not change an issued report card."""
+
+    __tablename__ = "report_cards"
+    __table_args__ = (UniqueConstraint("learner_id", "term_id", "exam_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    exam_id: Mapped[int | None] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"))
+    data: Mapped[dict] = mapped_column(JSON)
+    teacher_comment: Mapped[str | None] = mapped_column(Text)
+    principal_comment: Mapped[str | None] = mapped_column(Text)
+    comment_status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | approved
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- public-school money
+
+class CapitationRate(Base):
+    """What government owes per eligible learner for a term, split by vote head."""
+
+    __tablename__ = "capitation_rates"
+    __table_args__ = (UniqueConstraint("tenant_id", "term_id", "vote_head_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    vote_head_id: Mapped[int] = mapped_column(ForeignKey("vote_heads.id", ondelete="CASCADE"))
+    amount_per_learner_cents: Mapped[int] = mapped_column(BigInteger)
+
+
+class CapitationReceipt(Base):
+    __tablename__ = "capitation_receipts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    term_id: Mapped[int] = mapped_column(ForeignKey("terms.id", ondelete="CASCADE"))
+    vote_head_id: Mapped[int] = mapped_column(ForeignKey("vote_heads.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    received_on: Mapped[date] = mapped_column(Date)
+    reference: Mapped[str | None] = mapped_column(String(80))
+
+
+class PendingBill(Base):
+    __tablename__ = "pending_bills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    supplier: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(String(300))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    due_on: Mapped[date | None] = mapped_column(Date)
+    vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
+    status: Mapped[str] = mapped_column(String(20), default="unpaid")  # unpaid | paid
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1,0 +1,167 @@
+import { FormEvent, useState } from "react";
+import { api, Json } from "../api";
+import { useAuth } from "../auth";
+import { Alert, Field } from "../components/ui";
+
+type Mode = "staff" | "parent" | "signup";
+
+export default function Login() {
+  const { signIn } = useAuth();
+  const [mode, setMode] = useState<Mode>("parent");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pick, setPick] = useState<Json | null>(null);
+
+  const wrap = (fn: () => Promise<void>) => async (e: FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setBusy(true);
+    try {
+      await fn();
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const finish = async (res: Json) => {
+    if (!(await signIn(res))) setPick(res);
+  };
+
+  return (
+    <div className="auth">
+      <div className="auth-hero">
+        <div className="brand" style={{ padding: 0 }}><img src="/icon.svg" alt="" width={32} /> ElimuBora</div>
+        <div>
+          <h1>One school system. Fees that reconcile themselves.</h1>
+          <ul>
+            <li>M-Pesa payments land on the right learner, automatically</li>
+            <li>Parents sign in with their phone number — no passwords</li>
+            <li>CBE assessment, report cards and KEMIS-ready records</li>
+            <li>Arrears, capitation and vote-head books always current</li>
+          </ul>
+        </div>
+        <div className="small" style={{ color: "#86a593" }}>No setup fee · Full data export any time</div>
+      </div>
+      <div className="auth-form">
+        <div className="card card-pad stack">
+          {pick ? (
+            <PickSchool res={pick} onPicked={signIn} />
+          ) : (
+            <>
+              <div className="seg" style={{ alignSelf: "flex-start" }}>
+                <button className={mode === "parent" ? "on" : ""} onClick={() => setMode("parent")}>Parent</button>
+                <button className={mode === "staff" ? "on" : ""} onClick={() => setMode("staff")}>Staff</button>
+                <button className={mode === "signup" ? "on" : ""} onClick={() => setMode("signup")}>New school</button>
+              </div>
+              {err && <Alert tone="error">{err}</Alert>}
+              {mode === "parent" && <ParentLogin wrap={wrap} finish={finish} busy={busy} />}
+              {mode === "staff" && <StaffLogin wrap={wrap} finish={finish} busy={busy} />}
+              {mode === "signup" && <Signup wrap={wrap} finish={finish} busy={busy} />}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type P = { wrap: (fn: () => Promise<void>) => (e: FormEvent) => void; finish: (r: Json) => Promise<void>; busy: boolean };
+
+function ParentLogin({ wrap, finish, busy }: P) {
+  const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState<Json | null>(null);
+  if (!sent)
+    return (
+      <form className="form" onSubmit={wrap(async () => setSent(await api("/auth/otp/request", { body: { phone } })))}>
+        <h2>Sign in with your phone</h2>
+        <Field label="Phone number registered with the school">
+          <input inputMode="tel" autoFocus placeholder="0712 345 678" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+        </Field>
+        <button className="btn primary lg" disabled={busy}>Send me a code</button>
+        <p className="muted small">We send a 6-digit code by SMS{" "}(and WhatsApp where available). No password needed.</p>
+      </form>
+    );
+  return (
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/otp/verify", { body: { phone, code } })))}>
+      <h2>Enter the code</h2>
+      <p className="muted" style={{ margin: 0 }}>Sent to {phone} by {sent.channels.join(" and ")}.</p>
+      {sent.debug_code && <Alert tone="info">Demo mode: your code is <strong>{sent.debug_code}</strong></Alert>}
+      <Field label="6-digit code">
+        <input inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} required style={{ fontSize: 20, letterSpacing: 6 }} />
+      </Field>
+      <button className="btn primary lg" disabled={busy}>Sign in</button>
+      <button type="button" className="btn ghost" onClick={() => setSent(null)}>Use a different number / resend</button>
+    </form>
+  );
+}
+
+function StaffLogin({ wrap, finish, busy }: P) {
+  const [identifier, setId] = useState("");
+  const [password, setPw] = useState("");
+  return (
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/login", { body: { identifier, password } })))}>
+      <h2>Staff sign in</h2>
+      <Field label="Phone or email"><input autoFocus value={identifier} onChange={(e) => setId(e.target.value)} required /></Field>
+      <Field label="Password"><input type="password" value={password} onChange={(e) => setPw(e.target.value)} required /></Field>
+      <button className="btn primary lg" disabled={busy}>Sign in</button>
+    </form>
+  );
+}
+
+function Signup({ wrap, finish, busy }: P) {
+  const [f, setF] = useState({ school_name: "", kind: "private", full_name: "", phone: "", email: "", password: "", county: "" });
+  const [levels, setLevels] = useState<string[]>(["pre_primary", "primary", "junior"]);
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const toggle = (l: string) => setLevels(levels.includes(l) ? levels.filter((x) => x !== l) : [...levels, l]);
+  return (
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/signup", { body: { ...f, email: f.email || null, levels } })))}>
+      <h2>Start your school — free, no setup fee</h2>
+      <Field label="School name"><input value={f.school_name} onChange={set("school_name")} required /></Field>
+      <div className="form cols">
+        <Field label="Type">
+          <select value={f.kind} onChange={set("kind")}><option value="private">Private</option><option value="public">Public</option></select>
+        </Field>
+        <Field label="County"><input value={f.county} onChange={set("county")} /></Field>
+      </div>
+      <div>
+        <div className="small" style={{ fontWeight: 550, color: "var(--ink-2)", marginBottom: 6 }}>Levels offered</div>
+        <div className="row wrap">
+          {[["pre_primary", "Pre-primary"], ["primary", "Primary"], ["junior", "Junior school"], ["senior", "Senior school"], ["legacy", "8-4-4 Forms"]].map(([k, l]) => (
+            <label key={k} className="check"><input type="checkbox" checked={levels.includes(k)} onChange={() => toggle(k)} />{l}</label>
+          ))}
+        </div>
+      </div>
+      <Field label="Your name"><input value={f.full_name} onChange={set("full_name")} required /></Field>
+      <div className="form cols">
+        <Field label="Phone"><input inputMode="tel" value={f.phone} onChange={set("phone")} required /></Field>
+        <Field label="Email (optional)"><input type="email" value={f.email} onChange={set("email")} /></Field>
+      </div>
+      <Field label="Password" hint="At least 8 characters"><input type="password" value={f.password} onChange={set("password")} required minLength={8} /></Field>
+      <button className="btn primary lg" disabled={busy}>Create school</button>
+    </form>
+  );
+}
+
+function PickSchool({ res, onPicked }: { res: Json; onPicked: (r: Json) => Promise<boolean> }) {
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="stack">
+      <h2>Choose a school</h2>
+      {err && <Alert tone="error">{err}</Alert>}
+      {res.memberships.map((m: Json) => (
+        <button key={m.membership_id} className="btn lg" style={{ justifyContent: "space-between" }} onClick={async () => {
+          try {
+            await onPicked(await api(`/auth/use/${m.membership_id}`, { method: "POST", token: res.pick_token }));
+          } catch (e) {
+            setErr((e as Error).message);
+          }
+        }}>
+          <span>{m.school}</span><span className="badge">{m.role}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

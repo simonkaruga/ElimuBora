@@ -1,0 +1,262 @@
+import { useEffect, useState } from "react";
+import { api, download, Json } from "../api";
+import { can, useAuth } from "../auth";
+import { Alert, Badge, Card, Empty, Field, Loading, Page, Tabs, useAction, useApi } from "../components/ui";
+import { date } from "../format";
+import { invalidateLookups, useLookups } from "../lookups";
+
+type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics";
+
+export default function Setup() {
+  const [tab, setTab] = useState<Tab>("school");
+  return (
+    <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
+      <Tabs value={tab} onChange={setTab} tabs={[["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]]} />
+      {tab === "school" && <School />}
+      {tab === "calendar" && <Calendar />}
+      {tab === "grades" && <Grades />}
+      {tab === "voteheads" && <VoteHeads />}
+      {tab === "staff" && <Staff />}
+      {tab === "curriculum" && <Curriculum />}
+      {tab === "rubrics" && <Rubrics />}
+    </Page>
+  );
+}
+
+function School() {
+  const { me, refresh } = useAuth();
+  const { data } = useApi("/setup/school");
+  const [f, setF] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  useEffect(() => { if (data) setF({ ...data, reminder_template: data.settings.reminder_template || "", absence_template: data.settings.absence_template || "" }); }, [data]);
+  if (!f) return <Loading />;
+  const admin = can(me, "director", "principal");
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  return (
+    <div className="grid g2">
+      <Card title="Profile" actions={admin && <button className="btn sm primary" disabled={busy} onClick={() => run(() => api("/setup/school", { method: "PATCH", body: {
+        name: f.name, county: f.county, uic: f.uic, mpesa_shortcode: f.mpesa_shortcode, sms_sender_id: f.sms_sender_id, phone: f.phone, email: f.email, address: f.address,
+        settings: { reminder_template: f.reminder_template, absence_template: f.absence_template } } }), "Saved").then(refresh)}>Save</button>}>
+        <div className="form">
+          <Field label="School name"><input value={f.name || ""} onChange={set("name")} disabled={!admin} /></Field>
+          <div className="form cols">
+            <Field label="M-Pesa paybill" hint="Parents use the admission number as the account"><input value={f.mpesa_shortcode || ""} onChange={set("mpesa_shortcode")} disabled={!admin} /></Field>
+            <Field label="KEMIS institution code (UIC)"><input value={f.uic || ""} onChange={set("uic")} disabled={!admin} /></Field>
+            <Field label="SMS sender ID"><input value={f.sms_sender_id || ""} onChange={set("sms_sender_id")} disabled={!admin} /></Field>
+            <Field label="County"><input value={f.county || ""} onChange={set("county")} disabled={!admin} /></Field>
+            <Field label="Phone"><input value={f.phone || ""} onChange={set("phone")} disabled={!admin} /></Field>
+            <Field label="Email"><input value={f.email || ""} onChange={set("email")} disabled={!admin} /></Field>
+          </div>
+          <Field label="Postal address (printed on receipts)"><input value={f.address || ""} onChange={set("address")} disabled={!admin} /></Field>
+          <Field label="Fee reminder SMS" hint="{learner} {adm} {balance} {school} {paybill}"><textarea value={f.reminder_template} onChange={set("reminder_template")} disabled={!admin} /></Field>
+          <Field label="Absence SMS" hint="{learner} {date} {school}"><textarea value={f.absence_template} onChange={set("absence_template")} disabled={!admin} /></Field>
+        </div>
+      </Card>
+      <div className="stack">
+        <Card title="M-Pesa go-live">
+          <ol className="small" style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }}>
+            <li>Enter the school's paybill number here and save.</li>
+            <li>Create a Daraja app on the Safaricom developer portal for that paybill and request go-live.</li>
+            <li>Give the consumer key, secret and passkey to whoever runs your ElimuBora server (environment settings).</li>
+            <li>Press “Register callback URLs” below. Payments then land on learners automatically.</li>
+          </ol>
+          {admin && <button className="btn sm" style={{ marginTop: 12 }} onClick={() => run(() => api("/mpesa/register-urls", { method: "POST" }), (r: Json) => r.simulated ? "Test mode: no registration needed" : "Callback URLs registered")}>Register callback URLs</button>}
+        </Card>
+        <Card title="Your data">
+          <p className="muted" style={{ marginTop: 0 }}>Download everything — learners, guardians, invoices, payments, attendance and marks — as CSV files. No lock-in.</p>
+          {admin && <button className="btn" onClick={() => run(() => download("/export/all.zip", "elimubora-export.zip"))}>Download full export</button>}
+        </Card>
+        <Card title="Plan"><Badge tone="green">{f.plan}</Badge> <span className="muted small">No setup fee. Priced per learner per term.</span></Card>
+      </div>
+    </div>
+  );
+}
+
+function Calendar() {
+  const { data, reload } = useApi("/setup/terms");
+  const [f, setF] = useState({ year: new Date().getFullYear() + 1, number: 1, start_date: "", end_date: "" });
+  const { busy, run } = useAction();
+  if (!data) return <Loading />;
+  return (
+    <div className="grid g2">
+      <Card title="Terms" pad={false}>
+        <table><tbody>{data.map((t: Json) => (
+          <tr key={t.id}><td><strong>{t.label}</strong></td><td>{date(t.start_date)} – {date(t.end_date)}</td>
+            <td className="num">{t.is_current ? <Badge tone="green">current</Badge> : <button className="btn sm" onClick={() => run(() => api(`/setup/terms/${t.id}/current`, { method: "POST" }), "Current term changed").then(() => { reload(); invalidateLookups(); })}>Make current</button>}</td></tr>
+        ))}</tbody></table>
+      </Card>
+      <Card title="Add a term">
+        <div className="form cols">
+          <Field label="Year"><input type="number" value={f.year} onChange={(e) => setF({ ...f, year: Number(e.target.value) })} /></Field>
+          <Field label="Term"><select value={f.number} onChange={(e) => setF({ ...f, number: Number(e.target.value) })}>{[1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></Field>
+          <Field label="Opens"><input type="date" value={f.start_date} onChange={(e) => setF({ ...f, start_date: e.target.value })} /></Field>
+          <Field label="Closes"><input type="date" value={f.end_date} onChange={(e) => setF({ ...f, end_date: e.target.value })} /></Field>
+          <button className="btn primary" disabled={busy || !f.start_date || !f.end_date} onClick={() => run(() => api("/setup/terms", { body: f }), "Term added").then(() => { reload(); invalidateLookups(); })}>Add term</button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function Grades() {
+  const lk = useLookups();
+  const [newStream, setNewStream] = useState<Record<number, string>>({});
+  const [g, setG] = useState({ name: "", level: "primary" });
+  const [promote, setPromote] = useState({ from: "", to: "" });
+  const { busy, run } = useAction();
+  if (!lk) return <Loading />;
+  const refresh = () => invalidateLookups();
+  return (
+    <div className="stack">
+      <Card pad={false} title="Grades and streams">
+        <table><thead><tr><th>Grade</th><th>Level</th><th>Streams</th><th className="num">Learners</th></tr></thead>
+          <tbody>{lk.grades.map((gr) => (
+            <tr key={gr.id}><td><strong>{gr.name}</strong></td><td className="muted">{gr.level.replace("_", "-")}</td>
+              <td><div className="row wrap">
+                {gr.streams.map((s) => <Badge key={s.id}>{s.name} · {s.learners}</Badge>)}
+                <input style={{ width: 110, padding: "3px 8px" }} placeholder="+ stream" value={newStream[gr.id] || ""} onChange={(e) => setNewStream({ ...newStream, [gr.id]: e.target.value })}
+                  onKeyDown={(e) => e.key === "Enter" && newStream[gr.id] && run(() => api("/setup/streams", { body: { grade_id: gr.id, name: newStream[gr.id] } }), "Stream added").then(() => { setNewStream({ ...newStream, [gr.id]: "" }); refresh(); })} />
+              </div></td>
+              <td className="num">{gr.learners}</td></tr>
+          ))}</tbody></table>
+      </Card>
+      <div className="grid g2">
+        <Card title="Add a grade">
+          <div className="form cols">
+            <Field label="Name"><input value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="e.g. Grade 10" /></Field>
+            <Field label="Level"><select value={g.level} onChange={(e) => setG({ ...g, level: e.target.value })}>{["pre_primary", "primary", "junior", "senior", "legacy"].map((l) => <option key={l} value={l}>{l.replace("_", "-")}</option>)}</select></Field>
+            <button className="btn primary" disabled={busy || !g.name} onClick={() => run(() => api("/setup/grades", { body: { ...g, order: lk.grades.length + 1 } }), "Grade added").then(refresh)}>Add</button>
+          </div>
+        </Card>
+        <Card title="End-of-year promotion">
+          <div className="form cols">
+            <Field label="Move everyone in"><select value={promote.from} onChange={(e) => setPromote({ ...promote, from: e.target.value })}><option value="">—</option>{lk.grades.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+            <Field label="To"><select value={promote.to} onChange={(e) => setPromote({ ...promote, to: e.target.value })}><option value="">Graduate (alumni)</option>{lk.grades.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+            <button className="btn" disabled={busy || !promote.from} onClick={() => confirm("Move every active learner in this grade? Do the highest grade first.") && run(() => api("/learners/promote", { body: { from_grade_id: Number(promote.from), to_grade_id: promote.to ? Number(promote.to) : null } }), (r: Json) => `${r.moved} learners moved`).then(refresh)}>Promote</button>
+          </div>
+          <p className="muted small">Start with the top grade so classes don't merge. Stream names carry over where the next grade has them.</p>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function VoteHeads() {
+  const lk = useLookups();
+  const [f, setF] = useState({ code: "", name: "", priority: 100, is_optional: false });
+  const { busy, run } = useAction();
+  if (!lk) return <Loading />;
+  return (
+    <div className="grid g2">
+      <Card pad={false} title="Vote heads (payment priority order)">
+        <table><thead><tr><th>Code</th><th>Name</th><th className="num">Priority</th><th></th></tr></thead>
+          <tbody>{lk.voteHeads.map((v) => <tr key={v.id}><td>{v.code}</td><td>{v.name}</td><td className="num">{v.priority}</td><td>{v.is_optional && <Badge>optional</Badge>}</td></tr>)}</tbody></table>
+      </Card>
+      <Card title="Add a vote head">
+        <div className="form">
+          <Alert tone="info">Payments clear the oldest invoice first, then vote heads in priority order (lowest number first).</Alert>
+          <div className="form cols">
+            <Field label="Code"><input value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} /></Field>
+            <Field label="Priority"><input type="number" value={f.priority} onChange={(e) => setF({ ...f, priority: Number(e.target.value) })} /></Field>
+          </div>
+          <Field label="Name"><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          <label className="check"><input type="checkbox" checked={f.is_optional} onChange={(e) => setF({ ...f, is_optional: e.target.checked })} /> Optional service (only billed to learners who take it)</label>
+          <button className="btn primary" disabled={busy || !f.code || !f.name} onClick={() => run(() => api("/setup/vote-heads", { body: f }), "Vote head added").then(() => invalidateLookups())}>Add</button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function Staff() {
+  const { me } = useAuth();
+  const { data, reload } = useApi("/setup/staff");
+  const [f, setF] = useState({ full_name: "", phone: "", email: "", role: "teacher", password: "" });
+  const { busy, run } = useAction();
+  if (!data) return <Loading />;
+  const admin = can(me, "director", "principal");
+  return (
+    <div className="grid g2">
+      <Card pad={false} title="Staff accounts">
+        <table><tbody>{data.map((s: Json) => (
+          <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge></td>
+            <td className="num">{admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${s.full_name}'s access?`) && run(() => api(`/setup/staff/${s.membership_id}/deactivate`, { method: "POST" }), "Access removed").then(reload)}>Remove</button>}</td></tr>
+        ))}</tbody></table>
+      </Card>
+      {admin && (
+        <Card title="Add staff">
+          <div className="form">
+            <Field label="Full name"><input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></Field>
+            <div className="form cols">
+              <Field label="Phone"><input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
+              <Field label="Role"><select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{["principal", "deputy", "bursar", "teacher", "staff", "director"].map((r) => <option key={r}>{r}</option>)}</select></Field>
+            </div>
+            <Field label="Email (optional)"><input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
+            <Field label="Temporary password" hint="At least 8 characters"><input value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
+            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), "Staff added").then(() => { setF({ full_name: "", phone: "", email: "", role: "teacher", password: "" }); reload(); })}>Add</button>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Curriculum() {
+  const lk = useLookups();
+  const [subjectId, setSubjectId] = useState<number | null>(null);
+  const [gradeId, setGradeId] = useState<string>("");
+  const sid = subjectId || lk?.subjects[0]?.id;
+  const { data, reload } = useApi(sid ? `/setup/curriculum/${sid}${gradeId ? `?grade_id=${gradeId}` : ""}` : null);
+  const [f, setF] = useState({ name: "", subs: "" });
+  const { data: comps } = useApi("/setup/competencies");
+  const { busy, run } = useAction();
+  if (!lk) return <Loading />;
+  return (
+    <div className="stack">
+      <div className="toolbar">
+        <select value={sid} onChange={(e) => setSubjectId(Number(e.target.value))}>{lk.subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+        <select value={gradeId} onChange={(e) => setGradeId(e.target.value)}><option value="">All grades</option>{lk.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>
+      </div>
+      <div className="grid g2">
+        <Card title="Strands and sub-strands">
+          {!data ? <Loading /> : data.length === 0 ? <Empty>No strands yet for this learning area.</Empty> : data.map((st: Json) => (
+            <div key={st.id} style={{ marginBottom: 10 }}><strong>{st.name}</strong><ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{st.sub_strands.map((ss: Json) => <li key={ss.id}>{ss.name}</li>)}</ul></div>
+          ))}
+        </Card>
+        <div className="stack">
+          <Card title="Add a strand">
+            <div className="form">
+              <Field label="Strand"><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Mixtures, Elements and Compounds" /></Field>
+              <Field label="Sub-strands (one per line)"><textarea value={f.subs} onChange={(e) => setF({ ...f, subs: e.target.value })} /></Field>
+              <button className="btn primary" disabled={busy || !f.name} onClick={() => run(() => api("/setup/strands", { body: { subject_id: sid, grade_id: gradeId ? Number(gradeId) : null, name: f.name, sub_strands: f.subs.split("\n") } }), "Strand added").then(() => { setF({ name: "", subs: "" }); reload(); })}>Add</button>
+            </div>
+          </Card>
+          <Card title="Core competencies">{comps?.map((c: Json) => <Badge key={c.id}>{c.name}</Badge>)}</Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Rubrics() {
+  const { data } = useApi("/setup/rubrics");
+  const { data: schemes } = useApi("/setup/grading-schemes");
+  if (!data || !schemes) return <Loading />;
+  return (
+    <div className="stack">
+      <Alert tone="info">Rubrics are versioned. When KICD or KNEC changes the levels, a new version is created; results already entered keep pointing at the version they were rated on.</Alert>
+      <div className="grid g2">
+        {data.map((r: Json) => (
+          <Card key={r.id} title={<>{r.name} <span className="muted">v{r.version}</span> {!r.is_active && <Badge tone="red">retired</Badge>}</>} pad={false}>
+            <table><tbody>{r.levels.map((lv: Json) => <tr key={lv.id}><td><strong>{lv.code}</strong></td><td>{lv.label}</td><td className="num">{lv.points} pts</td><td className="num muted">≥ {lv.min_percent}%</td></tr>)}</tbody></table>
+          </Card>
+        ))}
+        {schemes.map((s: Json) => (
+          <Card key={s.id} title={s.name} pad={false}>
+            <table><tbody>{s.bands.map((b: Json) => <tr key={b.label}><td><strong>{b.label}</strong></td><td className="num">≥ {b.min_score}%</td><td className="num">{b.points} pts</td></tr>)}</tbody></table>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
