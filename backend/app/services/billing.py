@@ -65,7 +65,7 @@ RULES = [(re.compile(p), f) for p, f in [
     (r"^/api/learners/\d+/(statement|optional-items|discounts)", "fees"),
     (r"^/api/parent/(pay|receipts)", "fees"),
     (r"^/api/parent/children/\d+/statement", "fees"),
-    (r"^/api/parent/children/\d+/wallet", "operations"),
+    (r"^/api/parent/children/\d+/(wallet|bus)", "operations"),
     (r"^/api/messages/bulk", "messaging"),
     (r"^/api/academics/exams/\d+/analysis", "exam_analysis"),
     (r"^/api/insights/", "insights"),

@@ -9,6 +9,7 @@ from ..deps import STAFF, Ctx, require
 from ..models import (BedAllocation, Book, Dormitory, Learner, LearnerOptionalItem, LearnerRoute, Loan, Route,
                       RouteStop, StockItem, StockMovement, Supplier, Vehicle, VoteHead, WalletTxn)
 from ..services import invoicing, ledger, messaging
+from ..services import wallet as pocket
 from ..util import audit, kes
 
 router = APIRouter(prefix="/api/ops", tags=["operations"])
@@ -643,11 +644,6 @@ def movements(item_id: int, ctx: Ctx = Depends(require(*STAFF))):
 
 # ================================================================== pocket money
 
-def wallet_balance(db, learner_id: int) -> int:
-    return int(db.scalar(select(func.coalesce(func.sum(WalletTxn.amount_cents), 0)).where(
-        WalletTxn.learner_id == learner_id)) or 0)
-
-
 class WalletIn(BaseModel):
     learner_id: int
     kind: str = Field(pattern="^(deposit|spend|withdraw)$")
@@ -662,49 +658,55 @@ def wallet_txn(body: WalletIn, ctx: Ctx = Depends(require(*STORES))):
     """Deposit: Dr cash, Cr pocket money held. Spend at the tuck shop: Dr pocket money, Cr canteen sales.
     Withdraw (cash handed to the learner): Dr pocket money, Cr cash."""
     l = ctx.get(Learner, body.learner_id)
-    bal = wallet_balance(ctx.db, l.id)
-    today = date.today()
-    if body.kind != "deposit":
-        if body.amount_cents > bal:
-            raise HTTPException(422, f"{l.first_name} only has {kes(bal)}")
-        limit = (ctx.tenant.settings or {}).get("wallet_daily_limit_cents")
-        if body.kind == "spend" and limit:
-            spent = -int(ctx.db.scalar(select(func.coalesce(func.sum(WalletTxn.amount_cents), 0)).where(
-                WalletTxn.learner_id == l.id, WalletTxn.kind == "spend", WalletTxn.txn_date == today)) or 0)
-            if spent + body.amount_cents > int(limit):
-                raise HTTPException(422, f"Daily spending limit is {kes(int(limit))}; {kes(spent)} spent today")
+    ctx.db.scalar(select(Learner.id).where(Learner.id == l.id).with_for_update())  # two tills, one balance
+    today, amt = date.today(), body.amount_cents
+    if body.kind == "deposit":
+        ref = (body.reference or "").strip() or None
+        try:
+            if body.method == "mpesa" and ref:
+                _t, created = pocket.from_mpesa(ctx.db, l, amt, ref, body.note, ctx.user.id)
+                if not created:
+                    raise HTTPException(409, f"{ref} was already received as pocket money")
+            else:
+                pocket.deposit(ctx.db, l, amt, body.method, ref, body.note, ctx.user.id)
+        except ValueError as exc:
+            _err(exc)
+        ctx.db.commit()
+        return {"balance_cents": pocket.balance(ctx.db, l.id)}
+    bal = pocket.balance(ctx.db, l.id)
+    if amt > bal:
+        raise HTTPException(422, f"{l.first_name} only has {kes(bal)}")
+    limit = (ctx.tenant.settings or {}).get("wallet_daily_limit_cents")
+    if body.kind == "spend" and limit:
+        spent = -int(ctx.db.scalar(select(func.coalesce(func.sum(WalletTxn.amount_cents), 0)).where(
+            WalletTxn.learner_id == l.id, WalletTxn.kind == "spend", WalletTxn.txn_date == today)) or 0)
+        if spent + amt > int(limit):
+            raise HTTPException(422, f"Daily spending limit is {kes(int(limit))}; {kes(spent)} spent today")
     held = ledger.account(ctx.db, ctx.tenant_id, "2300")
-    cash = ledger.account(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method])
-    amt = body.amount_cents
-    t = WalletTxn(tenant_id=ctx.tenant_id, learner_id=l.id, kind=body.kind,
-                  amount_cents=amt if body.kind == "deposit" else -amt, method=body.method, reference=body.reference,
-                  note=body.note, txn_date=today, created_by=ctx.user.id)
+    t = WalletTxn(tenant_id=ctx.tenant_id, learner_id=l.id, kind=body.kind, amount_cents=-amt, method=body.method,
+                  reference=body.reference, note=body.note, txn_date=today, created_by=ctx.user.id)
     ctx.db.add(t)
     ctx.db.flush()
-    lines = {"deposit": [(cash, amt, 0), (held, 0, amt)],
-             "spend": [(held, amt, 0), (ledger.account(ctx.db, ctx.tenant_id, "4R01"), 0, amt)],
-             "withdraw": [(held, amt, 0), (cash, 0, amt)]}[body.kind]
     try:
         if body.kind == "withdraw":
-            ledger.ensure_cash(ctx.db, ctx.tenant_id, cash.code, amt)
-        ledger.post(ctx.db, ctx.tenant_id, today, f"Pocket money {body.kind}: {l.full_name}", "wallet", t.id, lines)
+            to = ledger.account(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method])
+            ledger.ensure_cash(ctx.db, ctx.tenant_id, to.code, amt)
+        else:
+            to = ledger.account(ctx.db, ctx.tenant_id, "4R01")
+        ledger.post(ctx.db, ctx.tenant_id, today, f"Pocket money {body.kind}: {l.full_name}", "wallet", t.id,
+                    [(held, amt, 0), (to, 0, amt)])
     except ValueError as exc:
         _err(exc)
-    if body.kind == "deposit":
-        for phone in messaging.guardian_phones(ctx.db, l.id, primary_only=True):
-            messaging.send(ctx.db, ctx.tenant_id, phone,
-                           f"{ctx.tenant.name}: {kes(amt)} pocket money received for {l.first_name}. "
-                           f"Balance {kes(bal + amt)}.", kind="wallet", learner_id=l.id)
     ctx.db.commit()
-    return {"balance_cents": wallet_balance(ctx.db, l.id)}
+    return {"balance_cents": pocket.balance(ctx.db, l.id)}
 
 
 @router.get("/wallet/{learner_id}")
 def wallet(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     l = ctx.get(Learner, learner_id)
-    return {"learner": _learner_brief(l), "balance_cents": wallet_balance(ctx.db, l.id), "txns": [
+    return {"learner": _learner_brief(l), "balance_cents": pocket.balance(ctx.db, l.id), "txns": [
         {"id": t.id, "kind": t.kind, "amount_cents": t.amount_cents, "method": t.method, "note": t.note,
-         "txn_date": t.txn_date, "created_at": t.created_at}
+         "reference": t.reference, "txn_date": t.txn_date, "created_at": t.created_at}
         for t in ctx.db.scalars(select(WalletTxn).where(WalletTxn.learner_id == l.id)
                                 .order_by(WalletTxn.id.desc()).limit(200))]}
 

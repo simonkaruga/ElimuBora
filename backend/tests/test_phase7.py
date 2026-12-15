@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import text
 
 from app.db import SessionLocal, set_tenant
-from app.models import BankQuestion, LmsFile, QuizAttempt, TimetableLesson
+from app.models import BankQuestion, LmsFile, QuizAttempt, Timetable, TimetableLesson
 from app.services import timetable as tt
 from tests.conftest import School, unique_phone
 from tests.test_phase4 import as_token, learner_login, parent_session
@@ -47,18 +47,18 @@ def check_rules(p: tt.Problem, placed: dict) -> None:
     busy, count = {}, {}
     for i, (d, s) in placed.items():
         u = p.units[i]
-        periods = p.bells[u.cls]["periods"]
+        periods = p.bells[u.classes[0]]["periods"]
         if u.size == 2:
             assert periods[s]["end"] == periods[s + 1]["start"]
         for k in range(u.size):
             assert not periods[s + k].get("break")
             m = tt.period_mask(periods[s + k])
-            assert not m & p.blocked.get(u.teacher, {}).get(d, 0)
-            for who in (("c", u.cls), ("t", u.teacher), ("r", u.room)):
-                if who[1] is not None:
-                    assert not busy.get((who, d), 0) & m, f"{who} is in two places"
-                    busy[(who, d)] = busy.get((who, d), 0) | m
-        count[(u.teacher, d)] = count.get((u.teacher, d), 0) + u.size
+            assert not any(m & p.blocked.get(t, {}).get(d, 0) for t in u.teachers)
+            for who in [("c", c) for c in u.classes] + [("t", t) for t in u.teachers] + [("r", x) for x in u.rooms]:
+                assert not busy.get((who, d), 0) & m, f"{who} is in two places"
+                busy[(who, d)] = busy.get((who, d), 0) | m
+        for t in u.teachers:
+            count[(t, d)] = count.get((t, d), 0) + u.size
     for (t, _d), n in count.items():
         assert n <= p.max_per_day.get(t, 99)
 
@@ -84,8 +84,8 @@ def test_solver_fills_a_whole_school():
             load_of[who] += n
             load += 1
             lab = {"ISC": 1, "PTS": 2}.get(subj)
-            units += [tt.Unit(cls, load, who, lab, 2)] * bool(lab)
-            units += [tt.Unit(cls, load, who, lab) for _ in range(n - 2 * bool(lab))]
+            units += [tt.Unit((cls,), load, (who,), (lab,), 2)] * bool(lab)
+            units += [tt.Unit((cls,), load, (who,), (lab,) if lab else ()) for _ in range(n - 2 * bool(lab))]
     p = tt.Problem(bells, units)
     placed = tt.solve(p, seed=1)
     check_rules(p, placed)
@@ -104,8 +104,8 @@ def test_solver_holds_the_rules_when_every_period_is_taken(seed):
             n = 5 if level == "junior" else [5, 5, 5, 4, 4, 4, 4, 4][subj]
             load += 1
             double = rnd.random() < 0.3
-            units += [tt.Unit(cls, load, subj, 100 if subj == 7 else None, 2)] * double
-            units += [tt.Unit(cls, load, subj, 100 if subj == 7 else None) for _ in range(n - 2 * double)]
+            units += [tt.Unit((cls,), load, (subj,), (100,) if subj == 7 else (), 2)] * double
+            units += [tt.Unit((cls,), load, (subj,), (100,) if subj == 7 else ()) for _ in range(n - 2 * double)]
     p = tt.Problem(bells, units)
     placed = tt.solve(p, seed=seed)
     check_rules(p, placed)
@@ -114,7 +114,7 @@ def test_solver_holds_the_rules_when_every_period_is_taken(seed):
 
 def test_solver_respects_limits_and_leaves_out_what_cannot_fit():
     b = {1: bell("junior")}
-    units = [tt.Unit(1, 1, 7, None) for _ in range(12)]
+    units = [tt.Unit((1,), 1, (7,)) for _ in range(12)]
     p = tt.Problem(b, units, blocked={7: {0: tt.span(0, 1439), 4: tt.span(720, 1439)}}, max_per_day={7: 2})
     placed = tt.solve(p)
     check_rules(p, placed)
@@ -432,12 +432,18 @@ def test_plan_gates_the_timetable(school):
 def test_demo_school_seeds_from_nothing(schema):
     """The demo goes through the same functions as the app, so it breaks when one of them moves: keep it running."""
     from app import seed_demo
-    from app.models import PlatformInvoice, Tenant, TeachingLoad
+    from app.models import BusCheck, LessonBlock, LessonCover, PlatformInvoice, Tenant, TeachingLoad
     from app.services import billing
     seed_demo.run()
     with SessionLocal() as db:
         t = db.query(Tenant).filter_by(slug="demo-academy").one()
         assert billing.state(db, t)["status"] == "active"
         assert db.query(PlatformInvoice).filter_by(tenant_id=t.id).one().status == "paid"
+        live = db.query(Timetable).filter_by(tenant_id=t.id, is_published=True).one()
         want = sum(x.lessons for x in db.query(TeachingLoad).filter_by(tenant_id=t.id))
-        assert db.query(TimetableLesson).filter_by(tenant_id=t.id).count() == want > 600
+        rows = db.query(TimetableLesson).filter_by(timetable_id=live.id)
+        assert rows.filter(TimetableLesson.block_id.is_(None)).count() == want > 600
+        want = sum(b.lessons * len(b.classes) * len(b.options) for b in db.query(LessonBlock).filter_by(tenant_id=t.id))
+        assert rows.filter(TimetableLesson.block_id.is_not(None)).count() == want == 96
+        assert db.query(BusCheck).filter_by(tenant_id=t.id).count() > 20
+        assert db.query(LessonCover).filter_by(tenant_id=t.id).count() > 0

@@ -12,9 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import Payment, StkRequest, Tenant
+from ..models import Learner, Payment, StkRequest, Tenant
 from ..util import normalize_phone
-from . import payments
+from . import payments, wallet
 
 EAT = timezone(timedelta(hours=3))
 
@@ -63,10 +63,19 @@ def handle_c2b_confirmation(db: Session, body: dict) -> Payment | None:
         return None
     name = " ".join(x for x in (body.get("FirstName"), body.get("MiddleName"), body.get("LastName")) if x)
     amount = round(float(body.get("TransAmount", 0)) * 100)
-    p, _ = payments.record(db, tenant.id, amount_cents=amount, method="mpesa", reference=body.get("TransID"),
-                           bill_ref=body.get("BillRefNumber"), payer_name=name or None,
-                           payer_phone=str(body.get("MSISDN", "")), received_at=parse_mpesa_time(body.get("TransTime")),
-                           raw=body)
+    if body.get("TransID"):
+        wallet.one_at_a_time(db, tenant.id, body["TransID"])
+    learner = wallet.learner_for_ref(db, tenant.id, body.get("BillRefNumber"))
+    if learner and body.get("TransID") and amount > 0:
+        wallet.from_mpesa(db, learner, amount, body["TransID"], note=f"Paybill {body.get('BillRefNumber')}")
+        return None
+    try:
+        p, _ = payments.record(db, tenant.id, amount_cents=amount, method="mpesa", reference=body.get("TransID"),
+                               bill_ref=body.get("BillRefNumber"), payer_name=name or None,
+                               payer_phone=str(body.get("MSISDN", "")),
+                               received_at=parse_mpesa_time(body.get("TransTime")), raw=body)
+    except payments.PocketMoney:  # the top-up prompt's own result came first
+        return None
     return p
 
 
@@ -91,7 +100,9 @@ def request_stk(shortcode: str | None, passkey: str, msisdn: str, amount: int, a
     return data["MerchantRequestID"], data["CheckoutRequestID"]
 
 
-def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int, user_id: int | None) -> StkRequest:
+def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int, user_id: int | None,
+             purpose: str = "fees") -> StkRequest:
+    """purpose: "fees", or "wallet" for the learner's pocket money."""
     s = get_settings()
     msisdn = normalize_phone(phone)
     if not msisdn:
@@ -99,10 +110,11 @@ def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int
     if amount_cents < 100:
         raise payments.PaymentError("Minimum is KES 1")
     amount = amount_cents // 100
-    merchant, checkout = request_stk(tenant.mpesa_shortcode, s.mpesa_passkey, msisdn, amount, learner.admission_no,
-                                     "School fees")
+    merchant, checkout = request_stk(tenant.mpesa_shortcode, s.mpesa_passkey, msisdn, amount,
+                                     wallet.account_ref(learner) if purpose == "wallet" else learner.admission_no,
+                                     "Pocket money" if purpose == "wallet" else "School fees")
     req = StkRequest(tenant_id=tenant.id, learner_id=learner.id, phone=msisdn, amount_cents=amount * 100,
-                     merchant_request_id=merchant, checkout_request_id=checkout, requested_by=user_id)
+                     merchant_request_id=merchant, checkout_request_id=checkout, requested_by=user_id, purpose=purpose)
     db.add(req)
     db.flush()
     return req
@@ -110,7 +122,8 @@ def stk_push(db: Session, tenant: Tenant, learner, phone: str, amount_cents: int
 
 def handle_stk_callback(db: Session, body: dict) -> StkRequest | None:
     cb = body.get("Body", {}).get("stkCallback", {})
-    req = db.scalar(select(StkRequest).where(StkRequest.checkout_request_id == cb.get("CheckoutRequestID")))
+    req = db.scalar(select(StkRequest).where(StkRequest.checkout_request_id == cb.get("CheckoutRequestID"))
+                    .with_for_update())  # the same result sent twice at once is handled once
     if req is None:  # not a school-fees prompt: perhaps a school paying ElimuBora
         from . import billing
         billing.handle_stk_callback(db, body)
@@ -123,10 +136,19 @@ def handle_stk_callback(db: Session, body: dict) -> StkRequest | None:
         db.flush()
         return req
     meta = {i.get("Name"): i.get("Value") for i in cb.get("CallbackMetadata", {}).get("Item", [])}
-    p, _ = payments.record(db, req.tenant_id, amount_cents=round(float(meta.get("Amount", 0)) * 100),
-                           method="mpesa", reference=str(meta.get("MpesaReceiptNumber")), learner_id=req.learner_id,
-                           payer_phone=str(meta.get("PhoneNumber", req.phone)),
+    amount, reference = round(float(meta.get("Amount", 0)) * 100), str(meta.get("MpesaReceiptNumber"))
+    wallet.one_at_a_time(db, req.tenant_id, reference)
+    if req.purpose == "wallet":
+        t, _ = wallet.from_mpesa(db, db.get(Learner, req.learner_id), amount, reference, note="M-Pesa top-up",
+                                 user_id=req.requested_by, certain=True)
+        req.status, req.wallet_txn_id = "success", t.id
+        db.flush()
+        return req
+    p, _ = payments.record(db, req.tenant_id, amount_cents=amount, method="mpesa", reference=reference,
+                           learner_id=req.learner_id, payer_phone=str(meta.get("PhoneNumber", req.phone)),
                            received_at=parse_mpesa_time(meta.get("TransactionDate")), raw=body, match_source="auto")
+    if p.status == "unmatched":  # it came in through the paybill first, with an account number we could not read
+        payments.assign(db, p, req.learner_id, req.requested_by, "auto")
     req.status = "success"
     req.payment_id = p.id
     db.flush()

@@ -6,14 +6,14 @@ Sign in as the bursar/director with phone 0700000001 and password demo1234,
 or as a parent by OTP with phone 0722000001 (the code is shown on screen in debug mode).
 """
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 
 from . import migrate
 from .db import SessionLocal
-from .models import (BellSchedule, Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, Mark, Membership,
-                     Stream, Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
+from .models import (BellSchedule, Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, LessonBlock, Mark,
+                     Membership, Stream, Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
 from .security import hash_password
 from .services import defaults, invoicing, payments
 
@@ -42,6 +42,9 @@ def run() -> None:
         if db.scalar(select(BellSchedule.id).where(BellSchedule.tenant_id == existing.id)) is None:
             seed_phase7(db, existing)
             print("Added teachers, a timetable, the question bank and homework files to the demo school.")
+        if db.scalar(select(LessonBlock.id).where(LessonBlock.tenant_id == existing.id)) is None:
+            seed_phase8(db, existing)
+            print("Added Grade 10 with option blocks, a cover list, a pocket-money top-up and bus check-ins.")
         print_logins()
         return
     rnd = random.Random(7)
@@ -148,6 +151,7 @@ def run() -> None:
     seed_phase3(db, t)
     seed_phase4(db, t)
     seed_phase7(db, t)
+    seed_phase8(db, t)
     print(f"Demo school created with {len(learners)} learners.")
     print_logins()
 
@@ -257,6 +261,110 @@ def seed_phase7(db, t: Tenant) -> None:
         sheet = "Exercise 4B\n\n" + "\n".join(f"{i}. {q.prompt}" for i, q in enumerate(qs[:10], 1)) + "\n"
         lms.add_assignment_files(hw.id, [UploadFile(io.BytesIO(sheet.encode()), filename="Exercise 4B.txt")], teacher)
     db.commit()
+
+
+def seed_phase8(db, t: Tenant) -> None:
+    """Grade 10 with option blocks and a joint lesson, a teacher away with cover arranged, a pocket-money top-up and
+    a few days of bus check-ins."""
+    from .deps import Ctx
+    from .models import LearnerRoute, Route, Stream as StreamM
+    from .routers import bus, cover, timetable
+    from .services import wallet
+    from .services.defaults import SUBJECTS
+    from .util import now
+
+    u = db.scalar(select(User).where(User.phone == "254700000003"))
+    m = db.scalar(select(Membership).where(Membership.user_id == u.id, Membership.tenant_id == t.id))
+    head = Ctx(db=db, user=u, membership=m, tenant=t, background=True)
+    rnd = random.Random(8)
+
+    # ---- Grade 10: two classes, learners, subjects and teachers
+    subj = {s.code: s.id for s in db.scalars(select(Subject).where(Subject.tenant_id == t.id))}
+    for order, (code, name, levels) in enumerate(SUBJECTS):
+        if "senior" in levels and code not in subj:
+            x = Subject(tenant_id=t.id, code=code, name=name, levels=levels, order=order)
+            db.add(x)
+            db.flush()
+            subj[code] = x.id
+    g = db.scalar(select(Grade).where(Grade.tenant_id == t.id, Grade.name == "Grade 10"))
+    if g is None:
+        g = Grade(tenant_id=t.id, name="Grade 10", level="senior", order=11)
+        db.add(g)
+        db.flush()
+    have = {x.name: x for x in db.scalars(select(StreamM).where(StreamM.grade_id == g.id))}
+    streams = []
+    for name in ("East", "West"):
+        x = have.get(name) or StreamM(tenant_id=t.id, grade_id=g.id, name=name)
+        db.add(x)
+        db.flush()
+        streams.append(x)
+    for n in range(16):
+        first, last = rnd.choice(FIRST), rnd.choice(LAST)
+        l = Learner(tenant_id=t.id, admission_no=f"{2001 + n}", first_name=first, last_name=last, gender=rnd.choice("MF"),
+                    grade_id=g.id, stream_id=streams[n % 2].id, dob=date(date.today().year - 15, 1 + n % 12, 3 + n),
+                    pathway=("STEM", "Social Sciences")[n % 2], admitted_on=date.today() - timedelta(days=30))
+        gd = Guardian(tenant_id=t.id, full_name=f"{rnd.choice(FIRST)} {last}", phone=f"2547221000{n:02d}",
+                      relationship_to_learner="Guardian")
+        db.add_all([l, gd])
+        db.flush()
+        db.add(LearnerGuardian(tenant_id=t.id, learner_id=l.id, guardian_id=gd.id, is_primary=True))
+    who = []
+    for i, name in enumerate(("Naomi Cherono", "Felix Ouma", "Ruth Wairimu", "Kevin Mwangi", "Salome Atieno")):
+        x = User(full_name=name, phone=f"2547000002{i:02d}", password_hash=hash_password("demo1234"))
+        db.add(x)
+        db.flush()
+        db.add(Membership(user_id=x.id, tenant_id=t.id, role="teacher"))
+        who.append(x.id)
+    db.commit()
+    languages, numbers, science, humanities, applied = who
+
+    # ---- what they take: four subjects as a class, games together, and one subject from each option block
+    for st in streams:
+        timetable.save_loads(st.id, [timetable.LoadIn(subject_id=subj[c], teacher_id=x, lessons=n) for c, x, n in (
+            ("ENG", languages, 5), ("KIS", languages, 5), ("MAT", numbers, 5), ("CSL", numbers, 3))], head)
+    both = [x.id for x in streams]
+    timetable.add_block(timetable.BlockIn(name="Grade 10 games", stream_ids=both, lessons=3, options=[
+        timetable.OptionIn(subject_id=subj["PHE"], teacher_id=numbers)]), head)
+    for name, codes in (("Option block A", ("PHY", "HIS", "BST")), ("Option block B", ("CHE", "GEO", "CMP")),
+                        ("Option block C", ("BIO", "CRE", "AGR"))):
+        b = timetable.add_block(timetable.BlockIn(name=name, stream_ids=both, lessons=5, doubles=1, options=[
+            timetable.OptionIn(subject_id=subj[c], teacher_id=x)
+            for c, x in zip(codes, (science, humanities, applied))]), head)
+        learners = timetable.block_learners(b["id"], head)
+        timetable.save_choices(b["id"], timetable.ChoicesIn(choices={
+            x["id"]: b["options"][(i + rnd.randint(0, 1)) % 3]["id"] for i, x in enumerate(learners[:-2])}), head)
+    made = timetable.generate(timetable.GenerateIn(name=f"Timetable {date.today().year} with Grade 10"), head)
+    timetable.publish(made["id"], True, head)
+
+    # ---- a teacher away on the next school day, with cover arranged
+    day = cover.today() + timedelta(days=1)
+    while day.weekday() > 4:
+        day += timedelta(days=1)
+    john = db.scalar(select(User.id).where(User.phone == "254700000004"))
+    cover.add_absence(cover.AbsenceIn(user_id=john, start_date=day, end_date=day, reason="SBA workshop"), head)
+    cover.fill_cover(cover.DayIn(day=day), head)
+
+    # ---- pocket money sent by M-Pesa
+    l = db.scalar(select(Learner).where(Learner.tenant_id == t.id, Learner.admission_no == "1001"))
+    if l:
+        wallet.from_mpesa(db, l, 50000, "SHD4PM1001", note="M-Pesa top-up", notify=False)
+        db.commit()
+
+    # ---- the bus on the last three school days
+    r = db.scalar(select(Route).where(Route.tenant_id == t.id, Route.is_active).order_by(Route.id))
+    days = [d for d in (bus.today() - timedelta(days=i) for i in range(1, 7)) if d.weekday() < 5][:3] if r else []
+    for d in days:
+        for direction, hour in (("morning", 6), ("evening", 16)):
+            riders = db.scalars(select(LearnerRoute.learner_id).where(
+                LearnerRoute.route_id == r.id, LearnerRoute.direction.in_(("both", direction))).order_by(LearnerRoute.id))
+            for i, lid in enumerate(riders):
+                on = datetime(d.year, d.month, d.day, hour, 30 + i, tzinfo=bus.EAT)
+                steps = [("missed", on)] if (i + d.day) % 9 == 0 else \
+                    [("boarded", on), ("dropped", on + timedelta(minutes=40))]
+                for event, at in steps:
+                    bus.check(bus.CheckIn(route_id=r.id, direction=direction, day=d, learner_id=lid, event=event,
+                                          at=min(at, now())), head)
+            bus.finish(bus.FinishIn(route_id=r.id, direction=direction, day=d), head)
 
 
 def seed_phase4(db, t: Tenant) -> None:

@@ -1,7 +1,8 @@
 """Timetable generator.
 
 Hard rules, never broken: a class, a teacher and a shared room are in one lesson at a time (compared by clock time,
-so a teacher can move between primary and junior classes that keep different bells); a teacher is not used when
+so a teacher can move between primary and junior classes that keep different bells); classes taught together (a joint
+lesson or an option block) are free at the same moment, with every teacher and room of the block; a teacher is not used when
 unavailable or above their daily limit; a double lesson is two periods back to back with no break between.
 Preferred: each subject once a day, spread over the week, and an even day for teachers.
 
@@ -45,11 +46,12 @@ def starts(periods: list[dict], size: int) -> list[int]:
 
 @dataclass
 class Unit:
-    """One lesson to place: a single, or a double that stays together."""
-    cls: int
+    """One lesson to place: a single, or a double that stays together. Usually one class, one teacher and at most
+    one room; a joint lesson has several classes, an option block several of each. Its classes keep the same bells."""
+    classes: tuple[int, ...]
     load: int
-    teacher: int | None
-    room: int | None
+    teachers: tuple[int, ...] = ()
+    rooms: tuple[int, ...] = ()
     size: int = 1
     fixed: tuple[int, int] | None = None  # (day, period), for locked lessons
 
@@ -66,17 +68,25 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
     """Return {unit index: (day, first period)}; units missing from it could not be placed."""
     rnd = random.Random(seed)
     masks = {c: [0 if x.get("break") else period_mask(x) for x in b["periods"]] for c, b in p.bells.items()}
-    slots: dict[int, list[tuple[int, int, int]]] = {}  # unit -> [(day, period, mask)] its teacher could take
+
+    def mask_of(u: Unit, s: int) -> int:
+        of = masks[u.classes[0]]
+        return of[s] | (of[s + 1] if u.size == 2 else 0)
+
+    slots: dict[int, list[tuple[int, int, int]]] = {}  # unit -> [(day, period, mask)] its teachers could take
     cache: dict[tuple, list] = {}
     for i, u in enumerate(p.units):
-        key = (u.cls, u.teacher, u.size)
+        key = (u.classes[0], u.teachers, u.size)
         if key not in cache:
-            off = p.blocked.get(u.teacher, {})
-            b = p.bells[u.cls]
+            off: dict[int, int] = {}
+            for t in u.teachers:
+                for d, m in p.blocked.get(t, {}).items():
+                    off[d] = off.get(d, 0) | m
+            b = p.bells[u.classes[0]]
             opts = []
             for d in range(b["days"]):
                 for s in starts(b["periods"], u.size):
-                    m = masks[u.cls][s] | (masks[u.cls][s + 1] if u.size == 2 else 0)
+                    m = mask_of(u, s)
                     if not m & off.get(d, 0):
                         opts.append((d, s, m))
             cache[key] = opts
@@ -97,36 +107,41 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
     def put(i: int, d: int, s: int, m: int) -> None:
         u = p.units[i]
         at[i] = (d, s, m)
-        for k in range(u.size):
-            cls_at[(u.cls, d, s + k)] = i
-        if u.teacher is not None:
-            teacher_at.setdefault((u.teacher, d), set()).add(i)
-        if u.room is not None:
-            room_at.setdefault((u.room, d), set()).add(i)
+        for c in u.classes:
+            for k in range(u.size):
+                cls_at[(c, d, s + k)] = i
+        for t in u.teachers:
+            teacher_at.setdefault((t, d), set()).add(i)
+        for r in u.rooms:
+            room_at.setdefault((r, d), set()).add(i)
         load_at.setdefault((u.load, d), set()).add(i)
 
     def take(i: int) -> None:
         u = p.units[i]
         d, s, _ = at.pop(i)
-        for k in range(u.size):
-            del cls_at[(u.cls, d, s + k)]
-        if u.teacher is not None:
-            teacher_at[(u.teacher, d)].discard(i)
-        if u.room is not None:
-            room_at[(u.room, d)].discard(i)
+        for c in u.classes:
+            for k in range(u.size):
+                del cls_at[(c, d, s + k)]
+        for t in u.teachers:
+            teacher_at[(t, d)].discard(i)
+        for r in u.rooms:
+            room_at[(r, d)].discard(i)
         load_at[(u.load, d)].discard(i)
 
-    weight = [1.0] * len(p.units)
+    # a block is worth, and as hard to move as, the lessons of all its classes
+    base = [float(len(u.classes)) for u in p.units]
+    worth = [u.size * len(u.classes) for u in p.units]
+    weight = list(base)
 
     def in_the_way(i: int, d: int, s: int, m: int, strict: bool = True) -> set[int]:
         u = p.units[i]
-        out = {cls_at[k] for k in ((u.cls, d, s + n) for n in range(u.size)) if k in cls_at}
-        if u.room is not None:
-            out |= {j for j in room_at.get((u.room, d), ()) if at[j][2] & m}
-        if u.teacher is not None:
-            day = teacher_at.get((u.teacher, d), set())
+        out = {cls_at[k] for k in ((c, d, s + n) for c in u.classes for n in range(u.size)) if k in cls_at}
+        for r in u.rooms:
+            out |= {j for j in room_at.get((r, d), ()) if at[j][2] & m}
+        for t in u.teachers:
+            day = teacher_at.get((t, d), set())
             out |= {j for j in day if at[j][2] & m}
-            cap = p.max_per_day.get(u.teacher)
+            cap = p.max_per_day.get(t)
             if cap:
                 stay = sorted((j for j in day if j not in out), key=lambda j: (j in fixed, weight[j]))
                 load = sum(p.units[j].size for j in stay) + u.size
@@ -146,8 +161,8 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
         """Small preferences, always less than the cost of moving a lesson."""
         u = p.units[i]
         c = rnd.random() * 0.05
-        if u.teacher is not None:
-            c += 0.02 * sum(p.units[j].size for j in teacher_at.get((u.teacher, d), ()))
+        for t in u.teachers:
+            c += 0.02 * sum(p.units[j].size for j in teacher_at.get((t, d), ()))
         if len(by_load[u.load]) <= 3:  # few lessons a week: not on neighbouring days
             c += 0.1 * (bool(load_at.get((u.load, d - 1))) + bool(load_at.get((u.load, d + 1))))
         c += 0.02 * sum(1 for j in by_load[u.load] if j in at and at[j][1] == s)  # vary the time of day
@@ -159,23 +174,23 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
         for i in list(at):
             take(i)
         for i, (d, s) in places.items():
-            u = p.units[i]
-            put(i, d, s, masks[u.cls][s] | (masks[u.cls][s + 1] if u.size == 2 else 0))
+            put(i, d, s, mask_of(p.units[i], s))
 
     locked = {i: p.units[i].fixed for i in fixed}
     load_of: dict = {}
     for u in p.units:
-        for k in (("c", u.cls), ("t", u.teacher), ("r", u.room)):
+        for k in (*(("c", c) for c in u.classes), *(("t", t) for t in u.teachers), *(("r", r) for r in u.rooms)):
             load_of[k] = load_of.get(k, 0) + u.size
 
     def hardness(i: int):
         u = p.units[i]
-        busiest = max(load_of[("c", u.cls)], load_of[("t", u.teacher)] if u.teacher is not None else 0,
-                      load_of[("r", u.room)] * 1.5 if u.room is not None else 0)
-        return (len(slots[i]) - busiest * 0.5, -u.size)
+        busiest = max(*(load_of[("c", c)] for c in u.classes), *(load_of[("t", t)] for t in u.teachers),
+                      *(load_of[("r", r)] * 1.5 for r in u.rooms), 0)
+        together = len(u.classes) + len(u.teachers) + len(u.rooms)
+        return (len(slots[i]) - busiest * 0.5 - 4 * max(0, together - 3), -u.size)
 
     order = sorted((i for i in range(len(p.units)) if i not in fixed and slots[i]), key=hardness, reverse=True)
-    goal = sum(p.units[i].size for i in order)
+    goal = sum(worth[i] for i in order)
     best, best_size = dict(locked), 0
     patience = 6000 + 10 * len(p.units)
     t_end = time.monotonic() + budget
@@ -185,7 +200,7 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
         if best_size == goal or time.monotonic() > t_end:
             break
         reset(locked)
-        weight[:] = [1.0] * len(p.units)
+        weight[:] = base
         todo, placed, top, since = list(order), 0, -1, 0
         while todo and since < patience and time.monotonic() < t_end:
             i = todo.pop()
@@ -202,13 +217,13 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
                 continue  # only locked lessons stand in the way: it cannot be placed
             for j in clear:
                 take(j)
-                placed -= p.units[j].size
+                placed -= worth[j]
                 weight[j] += step
                 todo.append(j)
             if clear:
                 rnd.shuffle(todo)
             put(i, *choice)
-            placed += p.units[i].size
+            placed += worth[i]
             if placed > top:
                 top, since = placed, 0
                 if top > best_size:

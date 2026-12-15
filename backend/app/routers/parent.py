@@ -4,8 +4,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from ..deps import Ctx, require
-from ..models import AttendanceRecord, Guardian, Learner, LearnerGuardian, Notice, Payment, ReportCard
-from ..services import balances
+from ..models import (AttendanceRecord, Guardian, Learner, LearnerGuardian, Notice, Payment, ReportCard,
+                      WalletTxn)
+from ..services import balances, wallet
+from . import bus
 from .learners import build_statement
 from .mpesa import StkIn, start_stk, stk_status_for
 
@@ -95,16 +97,30 @@ def receipts(ctx: Ctx = Depends(require("parent"))):
              "method": p.method, "reference": p.reference, "received_at": p.received_at} for p in rows]
 
 
-__all__ = ["router", "my_learner_ids"]
-
-
 @router.get("/children/{learner_id}/wallet")
 def child_wallet(learner_id: int, ctx: Ctx = Depends(require("parent"))):
-    from ..models import WalletTxn
-    from .ops import wallet_balance
     l = _mine(ctx, learner_id)
     txns = ctx.db.scalars(select(WalletTxn).where(WalletTxn.learner_id == l.id).order_by(WalletTxn.id.desc())
                           .limit(30)).all()
-    return {"balance_cents": wallet_balance(ctx.db, l.id),
+    return {"balance_cents": wallet.balance(ctx.db, l.id), "account": wallet.account_ref(l),
             "txns": [{"kind": t.kind, "amount_cents": t.amount_cents, "txn_date": t.txn_date, "note": t.note}
                      for t in txns]}
+
+
+class TopUpIn(BaseModel):
+    amount_cents: int = Field(ge=100)
+    phone: str | None = None
+
+
+@router.post("/children/{learner_id}/wallet/topup")
+def top_up_wallet(learner_id: int, body: TopUpIn, ctx: Ctx = Depends(require("parent"))):
+    """Pocket money by M-Pesa. Follow it with GET /pay/{checkout_id}, like a fee payment."""
+    if _mine(ctx, learner_id).status != "active":
+        raise HTTPException(422, "This learner is no longer at the school")
+    return start_stk(ctx, StkIn(learner_id=learner_id, phone=body.phone or ctx.user.phone or "",
+                                amount_cents=body.amount_cents), purpose="wallet")
+
+
+@router.get("/children/{learner_id}/bus")
+def child_bus(learner_id: int, ctx: Ctx = Depends(require("parent"))):
+    return bus.for_parent(ctx, _mine(ctx, learner_id))

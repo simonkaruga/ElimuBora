@@ -9,7 +9,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import FINANCE, Ctx, require
 from ..models import Learner, StkRequest
-from ..services import mpesa, payments
+from ..services import mpesa, payments, wallet
 
 router = APIRouter(prefix="/api/mpesa", tags=["mpesa"])
 log = logging.getLogger("elimubora.mpesa")
@@ -61,10 +61,10 @@ class StkIn(BaseModel):
     amount_cents: int = Field(ge=100)
 
 
-def start_stk(ctx: Ctx, body: StkIn) -> dict:
+def start_stk(ctx: Ctx, body: StkIn, purpose: str = "fees") -> dict:
     learner = ctx.get(Learner, body.learner_id)
     try:
-        req = mpesa.stk_push(ctx.db, ctx.tenant, learner, body.phone, body.amount_cents, ctx.user.id)
+        req = mpesa.stk_push(ctx.db, ctx.tenant, learner, body.phone, body.amount_cents, ctx.user.id, purpose)
     except payments.PaymentError as exc:
         raise HTTPException(422, str(exc))
     ctx.db.commit()
@@ -84,7 +84,10 @@ def stk_status_for(ctx: Ctx, checkout_id: str) -> dict:
                                                  StkRequest.tenant_id == ctx.tenant_id))
     if req is None:
         raise HTTPException(404, "Unknown request")
-    out = {"status": req.status, "result_desc": req.result_desc, "payment_id": req.payment_id}
+    out = {"status": req.status, "result_desc": req.result_desc, "payment_id": req.payment_id,
+           "purpose": req.purpose}
+    if req.wallet_txn_id:
+        out["wallet_balance_cents"] = wallet.balance(ctx.db, req.learner_id)
     if req.payment_id:
         from ..models import Payment
         out["receipt_no"] = ctx.db.get(Payment, req.payment_id).receipt_no
@@ -141,6 +144,9 @@ def simulate_c2b(body: C2BSimIn, ctx: Ctx = Depends(require(*FINANCE))):
                "MiddleName": "", "LastName": body.last_name}
     p = mpesa.handle_c2b_confirmation(ctx.db, payload)
     ctx.db.commit()
+    if p is None:
+        t = wallet.find_mpesa(ctx.db, ctx.tenant_id, payload["TransID"])
+        return {"receipt_no": None, "status": "pocket_money", "learner_id": t.learner_id, "trans_id": t.reference}
     return {"receipt_no": p.receipt_no, "status": p.status, "learner_id": p.learner_id, "trans_id": p.reference}
 
 

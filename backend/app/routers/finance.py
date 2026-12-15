@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from ..deps import FINANCE, STAFF, Ctx, require
 from ..models import (Account, Grade, Invoice, JournalEntry, JournalLine, Learner, Payment, PaymentAllocation,
                       PaymentPlan, PaymentPlanInstalment, Pledge, Term, VoteHead)
-from ..services import balances, invoicing, jobs, ledger, matching, messaging, payments
+from ..services import balances, invoicing, jobs, ledger, matching, messaging, payments, wallet
 from ..services.importer import _date, _money
 from ..util import audit, kes
 
@@ -336,8 +336,16 @@ async def import_statement(file: UploadFile = File(...), method: str = Form(...)
                 except ValueError:
                     when = None
             account = str(get("account") or "").strip() or None
+            ref = str(ref).strip()
+            learner = wallet.learner_for_ref(ctx.db, ctx.tenant_id, account) if method == "mpesa" else None
+            if learner:  # paid to PM + admission number: pocket money
+                _t, created = wallet.from_mpesa(ctx.db, learner, cents, ref, note=f"Paybill {account}",
+                                                user_id=ctx.user.id, notify=not dry_run)
+                result["new" if created else "duplicates"] += 1
+                result["matched"] += created
+                continue
             p, created = payments.record(ctx.db, ctx.tenant_id, amount_cents=cents, method=method,
-                                         reference=str(ref).strip(), bill_ref=account,
+                                         reference=ref, bill_ref=account,
                                          payer_name=str(get("payer") or "").strip() or None,
                                          payer_phone=str(get("phone") or "") or None, received_at=when,
                                          user_id=ctx.user.id, notify=not dry_run)
@@ -346,6 +354,8 @@ async def import_statement(file: UploadFile = File(...), method: str = Form(...)
             else:
                 result["new"] += 1
                 result["matched" if p.status == "matched" else "unmatched"] += 1
+        except payments.PocketMoney:
+            result["duplicates"] += 1
         except Exception as exc:
             result["errors"].append({"row": n, "error": str(exc)})
     if dry_run:

@@ -12,9 +12,10 @@ export default function PocketMoney() {
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("cash");
   const [note, setNote] = useState("");
+  const [reference, setReference] = useState("");
   const { busy, run } = useAction();
-  const go = () => run(() => api("/ops/wallet", { body: { learner_id: l!.id, kind, amount_cents: toCents(amount), method, note: note || null } }), (r) => `Balance now ${kes(r.balance_cents)}`)
-    .then((r) => { if (r) { setAmount(""); setNote(""); reload(); reloadW(); } });
+  const go = () => run(() => api("/ops/wallet", { body: { learner_id: l!.id, kind, amount_cents: toCents(amount), method, note: note || null, reference: kind === "deposit" && method === "mpesa" ? reference || null : null } }), (r) => `Balance now ${kes(r.balance_cents)}`)
+    .then((r) => { if (r) { setAmount(""); setNote(""); setReference(""); reload(); reloadW(); } });
   return (
     <Page title="Pocket money" sub="Money parents leave with the school for a learner, spent at the tuck shop or handed out">
       {data && <div className="grid g3">
@@ -31,13 +32,14 @@ export default function PocketMoney() {
               <Field label="Amount (KES)"><input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
               {kind !== "spend" && <Field label={kind === "deposit" ? "Received by" : "Paid out from"}><select value={method} onChange={(e) => setMethod(e.target.value)}><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="bank">Bank</option></select></Field>}
             </div>
+            {kind === "deposit" && method === "mpesa" && <Field label="M-Pesa code" hint="Parents who top up in the app, or pay to the paybill with account PM + admission number, are added here by themselves"><input value={reference} onChange={(e) => setReference(e.target.value.toUpperCase())} placeholder="e.g. SGH7XK2L9P" /></Field>}
             <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
             <button className="btn primary" disabled={busy || !l || !amount} onClick={go}>Save</button>
           </div>
         </Card>
         <Card pad={false} title={w ? `${w.learner.name} · history` : "History"}>
           {!l ? <Empty>Pick a learner.</Empty> : !w ? <Loading /> : w.txns.length === 0 ? <Empty>No pocket money yet.</Empty> : (
-            <table><tbody>{w.txns.map((t: Json) => <tr key={t.id}><td>{dateTime(t.created_at)}</td><td><Status s={t.kind} /></td><td className="muted small">{t.note}</td><td className={`num ${t.amount_cents < 0 ? "owe" : "credit"}`}>{kes(t.amount_cents)}</td></tr>)}</tbody></table>
+            <table><tbody>{w.txns.map((t: Json) => <tr key={t.id}><td>{dateTime(t.created_at)}</td><td><Status s={t.kind} /></td><td className="muted small">{t.note} {t.reference}</td><td className={`num ${t.amount_cents < 0 ? "owe" : "credit"}`}>{kes(t.amount_cents)}</td></tr>)}</tbody></table>
           )}
         </Card>
       </div>

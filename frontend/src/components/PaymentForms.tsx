@@ -76,13 +76,15 @@ export function ReceivePayment({ learner, onClose, onDone }: { learner?: Json; o
   );
 }
 
-export function StkPush({ learner, onClose, onDone, endpoint = "/mpesa/stk", defaultPhone = "" }: { learner: Json; onClose: () => void; onDone: () => void; endpoint?: string; defaultPhone?: string }) {
+/** M-Pesa prompt for fees, or with `wallet` for a learner's pocket money. */
+export function StkPush({ learner, onClose, onDone, endpoint = "/mpesa/stk", defaultPhone = "", wallet, note }: { learner: Json; onClose: () => void; onDone: () => void; endpoint?: string; defaultPhone?: string; wallet?: boolean; note?: string }) {
+  const parent = endpoint.startsWith("/parent");
   const [phone, setPhone] = useState(defaultPhone);
-  const [amount, setAmount] = useState(learner.balance_cents > 0 ? String(learner.balance_cents / 100) : "");
+  const [amount, setAmount] = useState(!wallet && learner.balance_cents > 0 ? String(learner.balance_cents / 100) : "");
   const [req, setReq] = useState<Json | null>(null);
   const [status, setStatus] = useState<Json | null>(null);
   const { busy, run } = useAction();
-  const statusPath = endpoint === "/parent/pay" ? "/parent/pay/" : "/mpesa/stk/";
+  const statusPath = parent ? "/parent/pay/" : "/mpesa/stk/";
   useEffect(() => {
     if (!req || (status && status.status !== "pending")) return;
     const t = setInterval(async () => {
@@ -102,21 +104,22 @@ export function StkPush({ learner, onClose, onDone, endpoint = "/mpesa/stk", def
     onDone();
   });
   return (
-    <Modal title="Pay with M-Pesa" onClose={onClose} footer={!req ? <>
+    <Modal title={wallet ? "Top up pocket money" : "Pay with M-Pesa"} onClose={onClose} footer={!req ? <>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !toCents(amount) || (endpoint !== "/parent/pay" && !phone)} onClick={send}>Send payment request</button>
+      <button className="btn primary" disabled={busy || !toCents(amount) || (!parent && !phone)} onClick={send}>Send payment request</button>
     </> : <button className="btn" onClick={onClose}>Close</button>}>
       {!req ? (
         <div className="form">
           <p className="muted" style={{ margin: 0 }}>A prompt appears on the phone; the payer enters their M-Pesa PIN. Any amount from KES 1 is accepted.</p>
           <Field label="For"><input value={`${learner.full_name || learner.name} (${learner.admission_no})`} disabled /></Field>
-          <Field label="Safaricom number" hint={endpoint === "/parent/pay" ? "Leave blank to use your login number" : undefined}><input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0712 345 678" /></Field>
+          <Field label="Safaricom number" hint={parent ? "Leave blank to use your login number" : undefined}><input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0712 345 678" /></Field>
           <Field label="Amount (KES)"><input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+          {note && <div className="muted small">{note}</div>}
         </div>
       ) : (
         <div className="stack">
           {(!status || status.status === "pending") && <Alert tone="info">Waiting for the PIN on the phone… this page updates by itself.</Alert>}
-          {status?.status === "success" && <Alert tone="ok">Paid. Receipt {status.receipt_no}. An SMS confirmation has been sent.</Alert>}
+          {status?.status === "success" && <Alert tone="ok">{wallet ? `Received. ${learner.first_name || learner.name} now has ${kes(status.wallet_balance_cents)}.` : `Paid. Receipt ${status.receipt_no}. An SMS confirmation has been sent.`}</Alert>}
           {status?.status === "failed" && <Alert tone="error">Not paid: {status.result_desc}</Alert>}
           {req.simulated && (!status || status.status === "pending") && (
             <div className="row">

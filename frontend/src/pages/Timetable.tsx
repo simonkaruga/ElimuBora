@@ -5,8 +5,10 @@ import { bellOf, DAYS, Mark, TimetableGrid } from "../components/TimetableGrid";
 import { Alert, Badge, bulk, Card, Empty, Field, Loading, Modal, Page, Tabs, toast, useAction, useApi } from "../components/ui";
 import { label } from "../format";
 import { useLookups } from "../lookups";
+import { Blocks } from "./TimetableBlocks";
+import { Cover, MyCovers } from "./TimetableCover";
 
-type Tab = "timetable" | "classes" | "teachers" | "day";
+type Tab = "timetable" | "cover" | "classes" | "blocks" | "teachers" | "day";
 
 export default function Timetable() {
   const { me } = useAuth();
@@ -19,7 +21,10 @@ function Manage() {
   if (!setup) return <Loading error={error} />;
   return (
     <Page title="Timetable" sub="Set the school day, say what each class takes and who teaches it, and the timetable is made without clashes">
-      <Tabs value={tab} onChange={setTab} tabs={[["timetable", "Timetables"], ["day", "1. School day"], ["classes", "2. Classes & lessons"], ["teachers", "3. Teachers & rooms"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["timetable", "Timetables"], ["cover", "Cover"], ["day", "1. School day"], ["classes", "2. Classes & lessons"], ["blocks", "3. Joint lessons & options"], ["teachers", "4. Teachers & rooms"]]} />
+      {tab === "timetable" && <MyCovers />}
+      {tab === "cover" && <Cover />}
+      {tab === "blocks" && <Blocks setup={setup} reload={reload} />}
       {tab === "timetable" && <Timetables setup={setup} go={setTab} />}
       {tab === "day" && <SchoolDay setup={setup} reload={reload} />}
       {tab === "classes" && <Classes setup={setup} reload={reload} />}
@@ -77,6 +82,7 @@ function Published() {
   const { data, error } = useApi("/timetable/current");
   return (
     <Page title="Timetable" sub={data?.timetable?.name}>
+      <MyCovers />
       {!data ? <Loading error={error} /> : !data.timetable ? <Card><Empty>No timetable has been published yet.</Empty></Card> : <Viewer t={data.timetable} startTeacher={me!.user.id} />}
     </Page>
   );
@@ -91,7 +97,8 @@ function Timetables({ setup, go }: { setup: Json; go: (t: Tab) => void }) {
   const id = chosen ?? list.data?.find((x) => x.is_published)?.id ?? list.data?.[0]?.id ?? null;
   const { data: t, reload } = useApi(id ? `/timetable/${id}` : null);
   const { busy, run } = useAction();
-  const ready = setup.bells.length > 0 && setup.loads.length > 0;
+  const entered = setup.loads.length + setup.blocks.length > 0;
+  const ready = setup.bells.length > 0 && entered;
   if (!list.data) return <Loading error={list.error} />;
   const row = list.data.find((x) => x.id === id);
   const publish = (on: boolean) => run(() => api(`/timetable/${id}/publish?publish=${on}`, { method: "POST" }), on ? "Live: staff, learners and parents see this timetable" : "Hidden").then(() => list.reload());
@@ -106,8 +113,9 @@ function Timetables({ setup, go }: { setup: Json; go: (t: Tab) => void }) {
       {!ready && <Card><div className="stack tight">
         <strong>Before the first timetable</strong>
         <div>{setup.bells.length ? "✓" : "1."} Set lesson times and breaks. <button className="btn sm" onClick={() => go("day")}>School day</button></div>
-        <div>{setup.loads.length ? "✓" : "2."} Enter each class's subjects, lessons a week and teachers. <button className="btn sm" onClick={() => go("classes")}>Classes & lessons</button></div>
-        <div>3. Optional: teachers' days away, daily limits and shared rooms. <button className="btn sm" onClick={() => go("teachers")}>Teachers & rooms</button></div>
+        <div>{entered ? "✓" : "2."} Enter each class's subjects, lessons a week and teachers. <button className="btn sm" onClick={() => go("classes")}>Classes & lessons</button></div>
+        <div>3. Optional: classes taught together, and option blocks in senior school. <button className="btn sm" onClick={() => go("blocks")}>Joint lessons & options</button></div>
+        <div>4. Optional: teachers' days away, daily limits and shared rooms. <button className="btn sm" onClick={() => go("teachers")}>Teachers & rooms</button></div>
       </div></Card>}
       {id && (!t || t.id !== id ? <Loading /> : <Editor key={t.id} t={t} setup={setup} reload={reload} />)}
       {ready && !id && <Card><Empty>Everything is ready. Make your first timetable.</Empty></Card>}
@@ -146,44 +154,50 @@ function Generate({ from, onClose, onDone, go }: { from: Json | null; onClose: (
   );
 }
 
-type Pick = { lesson?: Json; stream_id: number; subject_id: number };
+type Pick = { lesson?: Json; stream_id: number; subject_id: number | null; block_id?: number | null; name?: string | null };
 
 function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void }) {
   const lk = useLookups();
   const [pick, setPick] = useState<Pick | null>(null);
   const [marks, setMarks] = useState<Record<string, Mark> | undefined>();
-  const [teacher, setTeacher] = useState(false);
+  const [teacher, setTeacher] = useState<Json | null>(null); // the lesson whose teacher is being changed
   const { busy, run } = useAction();
-  const clear = () => { setPick(null); setMarks(undefined); setTeacher(false); };
+  const clear = () => { setPick(null); setMarks(undefined); setTeacher(null); };
+  const what = (p: Pick) => (p.block_id ? { block_id: p.block_id } : { stream_id: p.stream_id, subject_id: p.subject_id });
   const choose = async (p: Pick) => {
     if (p.lesson && pick?.lesson?.id === p.lesson.id) return clear();
     setPick(p);
     setMarks(undefined);
-    setTeacher(false);
-    const r = await run(() => api<Json[]>(p.lesson ? `/timetable/${t.id}/lessons/${p.lesson.id}/options` : `/timetable/${t.id}/options?stream_id=${p.stream_id}&subject_id=${p.subject_id}`));
+    setTeacher(null);
+    const r = await run(() => api<Json[]>(p.lesson ? `/timetable/${t.id}/lessons/${p.lesson.id}/options` : `/timetable/${t.id}/options?${new URLSearchParams(Object.entries(what(p)).map(([k, v]) => [k, String(v)]))}`));
     if (r) setMarks(Object.fromEntries(r.map((o) => [`${o.day}-${o.period}`, o as unknown as Mark])));
   };
   const done = (r: Json | undefined, msg: string) => { if (r) { toast(r.note ? `${msg}. Note: ${r.note}.` : msg, !!r.note); clear(); reload(); } };
-  const patch = (body: Json, msg: string) => run(() => api(`/timetable/${t.id}/lessons/${pick!.lesson!.id}`, { method: "PATCH", body })).then((r) => done(r, msg));
+  const patch = (body: Json, msg: string, id = pick!.lesson!.id) => run(() => api(`/timetable/${t.id}/lessons/${id}`, { method: "PATCH", body })).then((r) => done(r, msg));
   const slot = (day: number, period: number) => {
     const swap = marks?.[`${day}-${period}`]?.state === "swap";
     if (pick!.lesson) patch({ day, period }, swap ? "Swapped" : "Moved");
-    else run(() => api(`/timetable/${t.id}/lessons`, { body: { stream_id: pick!.stream_id, subject_id: pick!.subject_id, day, period } })).then((r) => done(r, "Placed"));
+    else run(() => api(`/timetable/${t.id}/lessons`, { body: { ...what(pick!), day, period } })).then((r) => done(r, "Placed"));
   };
   const remove = () => run(() => api(`/timetable/${t.id}/lessons/${pick!.lesson!.id}`, { method: "DELETE" })).then((r) => done(r, "Taken out; it is listed below the timetable"));
-  const subject = (id: number) => lk?.subjects.find((s) => s.id === id)?.name || t.subjects[id]?.name || "";
+  const subject = (id: number | null) => lk?.subjects.find((s) => s.id === id)?.name || (id && t.subjects[id]?.name) || "";
   const stream = (id: number) => t.streams.find((s: Json) => s.id === id)?.label;
   const l = pick?.lesson;
+  // every option the class has at that time: one for an ordinary lesson
+  const options: Json[] = l ? t.lessons.filter((x: Json) => x.stream_id === l.stream_id && x.day === l.day && x.period === l.period) : [];
+  const shared: Json[] = l?.block_id ? t.streams.filter((s: Json) => s.id !== l.stream_id && t.lessons.some((x: Json) => x.stream_id === s.id && x.block_id === l.block_id && x.day === l.day && x.period === l.period)) : [];
   const grid = (streamId: number) => (
     <>
       {pick && pick.stream_id === streamId && (
         <div className="toolbar" style={{ padding: "10px 16px", background: "var(--green-50)", borderBottom: "1px solid var(--line)" }}>
-          <strong>{subject(pick.subject_id)}</strong>
+          <strong>{pick.name || l?.block_name || subject(pick.subject_id)}</strong>
+          {shared.length > 0 && <span className="muted small">Moves together with {shared.map((s) => s.label).join(", ")}.</span>}
           <span className="muted small">{l ? `${DAYS[l.day]}. Green periods are free, blue ones swap. Point at a grey one to see why not.` : "Choose a green period."}</span>
           {l && <>
             <button className="btn sm" disabled={busy} onClick={() => patch({ locked: !l.locked }, l.locked ? "Unlocked" : "Locked: it stays here when you make the timetable again")}>{l.locked ? "Unlock" : "Lock here"}</button>
-            {teacher ? <select aria-label="Teacher for this lesson" autoFocus value={l.teacher_id || ""} onChange={(e) => patch({ teacher_id: e.target.value ? Number(e.target.value) : null }, "Teacher changed for this lesson")}><option value="">No teacher</option>{setup.teachers.map((x: Json) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
-              : <button className="btn sm" onClick={() => setTeacher(true)}>Change teacher</button>}
+            {teacher ? <select aria-label="Teacher for this lesson" autoFocus value={teacher.teacher_id || ""} onChange={(e) => patch({ teacher_id: e.target.value ? Number(e.target.value) : null }, "Teacher changed for this lesson", teacher.id)}><option value="">No teacher</option>{setup.teachers.map((x: Json) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+              : options.length > 1 ? <select aria-label="Change teacher" style={{ width: "auto" }} value="" onChange={(e) => setTeacher(options.find((x) => String(x.id) === e.target.value) || null)}><option value="">Change teacher of…</option>{options.map((x) => <option key={x.id} value={x.id}>{subject(x.subject_id)}</option>)}</select>
+              : <button className="btn sm" onClick={() => setTeacher(l)}>Change teacher</button>}
             <button className="btn sm" disabled={busy} onClick={remove}>Take out</button>
           </>}
           <button className="btn sm ghost" onClick={clear}>Cancel</button>
@@ -191,23 +205,23 @@ function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void
       )}
       <TimetableGrid t={t} streamId={streamId} picked={l?.id} marks={pick?.stream_id === streamId ? marks : undefined} onSlot={slot}
         onLesson={(x) => choose({ lesson: x, stream_id: x.stream_id, subject_id: x.subject_id })} />
-      <Missing items={t.missing.filter((m: Json) => m.stream_id === streamId)} subject={subject} onPlace={choose} />
+      <Missing items={t.missing.filter((m: Json) => m.stream_ids.includes(streamId)).map((m: Json) => ({ ...m, stream_id: streamId }))} subject={subject} onPlace={choose} />
     </>
   );
   const total = t.missing.reduce((n: number, m: Json) => n + m.lessons, 0);
   return (
     <>
-      {total > 0 && <div className="no-print"><Alert tone="warn">{total} lesson{total > 1 ? "s are" : " is"} not in this timetable: {t.missing.slice(0, 6).map((m: Json) => `${stream(m.stream_id)} ${subject(m.subject_id)} (${m.lessons})`).join(", ")}{t.missing.length > 6 ? ` and ${t.missing.length - 6} more` : ""}. Open the class to place {total > 1 ? "them" : "it"} by hand, or change the lessons and make a new one.</Alert></div>}
+      {total > 0 && <div className="no-print"><Alert tone="warn">{total} lesson{total > 1 ? "s are" : " is"} not in this timetable: {t.missing.slice(0, 6).map((m: Json) => `${m.name || `${stream(m.stream_id)} ${subject(m.subject_id)}`} (${m.lessons})`).join(", ")}{t.missing.length > 6 ? ` and ${t.missing.length - 6} more` : ""}. Open the class to place {total > 1 ? "them" : "it"} by hand, or change the lessons and make a new one.</Alert></div>}
       <Viewer t={t} grid={grid} />
     </>
   );
 }
 
-function Missing({ items, subject, onPlace }: { items: Json[]; subject: (id: number) => string; onPlace: (p: Pick) => void }) {
+function Missing({ items, subject, onPlace }: { items: Json[]; subject: (id: number | null) => string; onPlace: (p: Pick) => void }) {
   if (!items.length) return null;
   return (
     <div className="toolbar" style={{ padding: "12px 16px" }}><strong className="small">Not placed:</strong>
-      {items.map((m) => <button key={m.subject_id} className="btn sm" onClick={() => onPlace({ stream_id: m.stream_id, subject_id: m.subject_id })}>{subject(m.subject_id)} × {m.lessons}</button>)}
+      {items.map((m) => <button key={m.block_id ? `b${m.block_id}` : m.subject_id} className="btn sm" onClick={() => onPlace({ stream_id: m.stream_id, subject_id: m.subject_id, block_id: m.block_id, name: m.name })}>{m.name || subject(m.subject_id)} × {m.lessons}</button>)}
     </div>
   );
 }
@@ -264,6 +278,9 @@ function SchoolDay({ setup, reload }: { setup: Json; reload: () => void }) {
 
 // ------------------------------------------------------------------ 2. classes and lessons
 
+/** Lessons a week a teacher has in joint lessons and option blocks. */
+const blockLessons = (setup: Json, id: number) => setup.blocks.filter((b: Json) => b.options.some((o: Json) => o.teacher_id === id)).reduce((n: number, b: Json) => n + b.lessons, 0);
+
 type Row = { subject_id: number | ""; teacher_id: number | null; room_id: number | null; lessons: number; doubles: number };
 
 function Classes({ setup, reload }: { setup: Json; reload: () => void }) {
@@ -281,8 +298,9 @@ function Classes({ setup, reload }: { setup: Json; reload: () => void }) {
   const here = setup.streams.find((s: Json) => s.id === stream);
   const bell = bellOf({ streams: setup.streams, bells: setup.bells }, stream);
   const have = bell ? bell.periods.filter((p: Json) => !p.break).length * bell.days : null;
-  const total = rows.reduce((n, r) => n + (r.lessons || 0), 0);
-  const teacherLoad = (id: number) => setup.loads.filter((l: Json) => l.teacher_id === id && l.stream_id !== stream).reduce((n: number, l: Json) => n + l.lessons, 0) + rows.filter((r) => r.teacher_id === id).reduce((n, r) => n + (r.lessons || 0), 0);
+  const blocks: Json[] = setup.blocks.filter((b: Json) => b.stream_ids.includes(stream));
+  const total = rows.reduce((n, r) => n + (r.lessons || 0), 0) + blocks.reduce((n, b) => n + b.lessons, 0);
+  const teacherLoad = (id: number) => blockLessons(setup, id) + setup.loads.filter((l: Json) => l.teacher_id === id && l.stream_id !== stream).reduce((n: number, l: Json) => n + l.lessons, 0) + rows.filter((r) => r.teacher_id === id).reduce((n, r) => n + (r.lessons || 0), 0);
   const usual = () => run(() => api<Row[]>(`/timetable/loads/usual/${stream}`)).then((r) => {
     if (!r) return;
     if (!r.length) return toast("There is no standard week for this grade; enter the subjects it takes", true);
@@ -313,20 +331,20 @@ function Classes({ setup, reload }: { setup: Json; reload: () => void }) {
       )}
       <div className="spread" style={{ padding: "12px 20px" }}>
         <button className="btn sm" onClick={() => edit([...rows, { subject_id: "", teacher_id: null, room_id: null, lessons: 1, doubles: 0 }])}>Add subject</button>
-        <span className="loads-total">{total} lessons{have !== null ? <> of {have} periods {total > have && <Badge tone="red">{total - have} too many</Badge>}{total < have && total > 0 && <Badge>{have - total} free</Badge>}</> : <span className="muted"> · set the school day to compare with the periods</span>}</span>
+        <span className="loads-total">{blocks.length > 0 && <span className="muted">With {blocks.map((b) => `${b.name} (${b.lessons})`).join(", ")}: </span>}{total} lessons{have !== null ? <> of {have} periods {total > have && <Badge tone="red">{total - have} too many</Badge>}{total < have && total > 0 && <Badge>{have - total} free</Badge>}</> : <span className="muted"> · set the school day to compare with the periods</span>}</span>
       </div>
       <p className="muted small" style={{ padding: "0 20px 12px", margin: 0 }}>The number after a teacher's name is their lessons a week across all classes.</p>
     </Card>
   );
 }
 
-// ------------------------------------------------------------------ 3. teachers and rooms
+// ------------------------------------------------------------------ 4. teachers and rooms
 
 function Teachers({ setup, reload }: { setup: Json; reload: () => void }) {
   const [edit, setEdit] = useState<Json | null>(null);
   const [room, setRoom] = useState("");
   const { busy, run } = useAction();
-  const lessons = (id: number) => setup.loads.filter((l: Json) => l.teacher_id === id).reduce((n: number, l: Json) => n + l.lessons, 0);
+  const lessons = (id: number) => blockLessons(setup, id) + setup.loads.filter((l: Json) => l.teacher_id === id).reduce((n: number, l: Json) => n + l.lessons, 0);
   const away = (u: Json[]) => u.map((x) => `${DAYS[x.day].slice(0, 3)} ${x.start === "00:00" && x.end === "23:59" ? "all day" : `${x.start}–${x.end}`}`).join(", ");
   const addRoom = () => run(() => api("/timetable/rooms", { body: { name: room } }), "Room added").then((r) => { if (r) { setRoom(""); reload(); } });
   const del = (r: Json) => confirm(`Remove ${r.name}? Lessons that use it go back to the classroom.`) && run(() => api(`/timetable/rooms/${r.id}`, { method: "DELETE" })).then(() => reload());

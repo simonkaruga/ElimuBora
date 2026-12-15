@@ -11,9 +11,10 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
 from ..deps import ADMIN, Ctx, require
-from ..models import (AssessmentResult, Assignment, AttendanceRecord, BankQuestion, Guardian, Invoice, InvoiceLine,
-                      Learner, LearnerGuardian, LmsFile, Mark, Payment, PaymentAllocation, Room, Stream, Subject,
-                      Submission, TeachingLoad, TimetableLesson)
+from ..models import (AssessmentResult, Assignment, AttendanceRecord, BankQuestion, BlockChoice, BusCheck, BusTrip,
+                      Guardian, Invoice, InvoiceLine, Learner, LearnerGuardian, LessonBlock, LessonBlockClass,
+                      LessonBlockOption, LessonCover, LmsFile, Mark, Payment, PaymentAllocation, Room, Stream, Subject,
+                      Submission, TeacherAbsence, TeachingLoad, TimetableLesson, WalletTxn)
 from ..util import audit
 
 router = APIRouter(prefix="/api/export", tags=["export"])
@@ -24,7 +25,10 @@ TABLES = [("learners", Learner), ("guardians", Guardian), ("learner_guardians", 
           ("assessment_results", AssessmentResult), ("streams", Stream), ("subjects", Subject),
           ("homework", Assignment), ("homework_submissions", Submission), ("question_bank", BankQuestion),
           ("homework_files", LmsFile), ("rooms", Room), ("teaching_loads", TeachingLoad),
-          ("timetable_lessons", TimetableLesson)]
+          ("timetable_lessons", TimetableLesson), ("lesson_blocks", LessonBlock),
+          ("lesson_block_classes", LessonBlockClass), ("lesson_block_options", LessonBlockOption),
+          ("block_choices", BlockChoice), ("teacher_absences", TeacherAbsence), ("lesson_covers", LessonCover),
+          ("pocket_money", WalletTxn), ("bus_trips", BusTrip), ("bus_checks", BusCheck)]
 
 
 @router.get("/all.zip")

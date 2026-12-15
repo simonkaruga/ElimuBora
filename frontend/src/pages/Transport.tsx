@@ -3,12 +3,18 @@ import { api, Json } from "../api";
 import { LearnerPicker } from "../components/PaymentForms";
 import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Stat, Tabs, useAction, useApi, useForm } from "../components/ui";
 import { date, kes, toCents } from "../format";
+import { can, useAuth } from "../auth";
+import { BusCheckIn } from "./BusCheckIn";
+
+const MANAGE = ["director", "principal", "deputy", "bursar", "staff"];
 
 export default function Transport() {
-  const [tab, setTab] = useState<"routes" | "assign" | "vehicles">("routes");
+  const { me } = useAuth();
+  const [tab, setTab] = useState<"checkin" | "routes" | "assign" | "vehicles">("checkin");
   return (
     <Page title="Transport" sub="Routes, pick-up points, who rides which bus, and route fees on the invoice">
-      <Tabs value={tab} onChange={setTab} tabs={[["routes", "Routes"], ["assign", "Assign a learner"], ["vehicles", "Vehicles"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["checkin", "Bus check-in"], ["routes", "Routes"], ...(can(me, ...MANAGE) ? [["assign", "Assign a learner"]] as ["assign", string][] : []), ["vehicles", "Vehicles"]]} />
+      {tab === "checkin" && <BusCheckIn />}
       {tab === "routes" && <Routes />}
       {tab === "assign" && <Assign />}
       {tab === "vehicles" && <Vehicles />}

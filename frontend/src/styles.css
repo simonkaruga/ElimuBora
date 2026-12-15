@@ -183,6 +183,8 @@ textarea { resize: vertical; min-height: 80px; }
   .content { padding: 0; max-width: none; }
   .card { box-shadow: none; border: 0; }
   .print-only { display: block; }
+  .toast { display: none; }
+  body:has(.cover-sheet) .page-head { display: none; }
   body { background: #fff; }
   .page-break { page-break-after: always; }
 }
@@ -281,3 +283,11 @@ table.tt { table-layout: fixed; min-width: 0; }
   .tt .brk td, .tt thead th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .tt td button { min-height: 42px; }
 }
+
+/* ---------- blocks in the timetable, bus check-in ---------- */
+.tt td.block:not([class*="m-"]) { background: #fafbf5; box-shadow: inset 3px 0 0 var(--amber-500); }
+.bus-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.bus-row .btn:not(.sm) { min-height: 44px; min-width: 64px; justify-content: center; } /* thumbs, on a moving bus */
+.bus-row.boarded { border-color: #86efac; background: var(--green-50); }
+.bus-row.missed { border-color: #fca5a5; background: #fff5f5; }
+.bus-row.dropped { background: var(--bg); }

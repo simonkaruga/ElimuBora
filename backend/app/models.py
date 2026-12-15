@@ -419,7 +419,9 @@ class StkRequest(Base):
     merchant_request_id: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | success | failed
     result_desc: Mapped[str | None] = mapped_column(String(300))
+    purpose: Mapped[str] = mapped_column(String(10), default="fees", server_default="fees")  # fees | wallet
     payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"))
+    wallet_txn_id: Mapped[int | None] = mapped_column(ForeignKey("wallet_txns.id", ondelete="SET NULL"))
     requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -1506,8 +1508,11 @@ class Timetable(Base):
 
 
 class TimetableLesson(Base):
+    """One class, one subject, one period. A block (joint lesson or option block) has a row for every class and
+    option; rows sharing block_id, day and period are one piece and always move together."""
+
     __tablename__ = "timetable_lessons"
-    __table_args__ = (UniqueConstraint("timetable_id", "stream_id", "day", "period",
+    __table_args__ = (UniqueConstraint("timetable_id", "stream_id", "day", "period", "option",
                                        deferrable=True, initially="DEFERRED", name="uq_lesson_slot"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = tenant_fk()
@@ -1519,3 +1524,127 @@ class TimetableLesson(Base):
     day: Mapped[int] = mapped_column(Integer)  # 0 = Monday
     period: Mapped[int] = mapped_column(Integer)  # index into the class's bell schedule
     locked: Mapped[bool] = mapped_column(Boolean, default=False)  # kept where it is when regenerating
+    # copied from the block, with no foreign key: a timetable keeps its blocks even when the block is later deleted
+    block_id: Mapped[int | None] = mapped_column(Integer)
+    block_name: Mapped[str | None] = mapped_column(String(80))
+    option: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0, 1, 2... within the block
+    option_id: Mapped[int | None] = mapped_column(Integer)
+
+
+# =========================================================================== Phase 8: blocks, cover, bus check-in
+
+class LessonBlock(Base):
+    """Classes taught at the same time. One option: a joint lesson (two classes, one teacher). Several options: an
+    option block, where each learner goes to the subject they chose."""
+
+    __tablename__ = "lesson_blocks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(80))
+    lessons: Mapped[int] = mapped_column(Integer)  # per week
+    doubles: Mapped[int] = mapped_column(Integer, default=0)
+    classes: Mapped[list[LessonBlockClass]] = relationship(cascade="all, delete-orphan",
+                                                           order_by="LessonBlockClass.id")
+    options: Mapped[list[LessonBlockOption]] = relationship(cascade="all, delete-orphan",
+                                                            order_by="LessonBlockOption.position")
+
+
+class LessonBlockClass(Base):
+    __tablename__ = "lesson_block_classes"
+    __table_args__ = (UniqueConstraint("block_id", "stream_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    block_id: Mapped[int] = mapped_column(ForeignKey("lesson_blocks.id", ondelete="CASCADE"))
+    stream_id: Mapped[int] = mapped_column(ForeignKey("streams.id", ondelete="CASCADE"), index=True)
+
+
+class LessonBlockOption(Base):
+    __tablename__ = "lesson_block_options"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    block_id: Mapped[int] = mapped_column(ForeignKey("lesson_blocks.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"))
+
+
+class BlockChoice(Base):
+    """The option a learner takes in a block. Without one, their timetable shows every option."""
+
+    __tablename__ = "block_choices"
+    __table_args__ = (UniqueConstraint("block_id", "learner_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    block_id: Mapped[int] = mapped_column(ForeignKey("lesson_blocks.id", ondelete="CASCADE"))
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    option_id: Mapped[int] = mapped_column(ForeignKey("lesson_block_options.id", ondelete="CASCADE"), index=True)
+
+
+class TeacherAbsence(Base):
+    """A teacher away on some days, entered by hand. Approved leave counts too and is read from leave_requests."""
+
+    __tablename__ = "teacher_absences"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date] = mapped_column(Date)
+    start: Mapped[str | None] = mapped_column(String(5))  # "10:00" when away for part of the day only
+    end: Mapped[str | None] = mapped_column(String(5))
+    reason: Mapped[str | None] = mapped_column(String(200))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LessonCover(Base):
+    """Who takes an absent teacher's lesson on one day. The lesson is copied as text, so the record stays true
+    after the timetable changes. No cover_id means the class was left with work (see note)."""
+
+    __tablename__ = "lesson_covers"
+    __table_args__ = (UniqueConstraint("tenant_id", "day", "absent_id", "start"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    day: Mapped[date] = mapped_column(Date, index=True)
+    absent_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    cover_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    start: Mapped[str] = mapped_column(String(5))
+    end: Mapped[str] = mapped_column(String(5))
+    classes: Mapped[str] = mapped_column(String(300))
+    subject: Mapped[str] = mapped_column(String(200))
+    room: Mapped[str | None] = mapped_column(String(120))
+    note: Mapped[str | None] = mapped_column(String(200))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BusTrip(Base):
+    """One run of a route: to school in the morning, or home in the evening."""
+
+    __tablename__ = "bus_trips"
+    __table_args__ = (UniqueConstraint("route_id", "day", "direction"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    route_id: Mapped[int] = mapped_column(ForeignKey("routes.id", ondelete="CASCADE"))
+    day: Mapped[date] = mapped_column(Date, index=True)
+    direction: Mapped[str] = mapped_column(String(10))  # morning | evening
+    vehicle: Mapped[str | None] = mapped_column(String(20))  # registration on the day
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BusCheck(Base):
+    __tablename__ = "bus_checks"
+    __table_args__ = (UniqueConstraint("trip_id", "learner_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    trip_id: Mapped[int] = mapped_column(ForeignKey("bus_trips.id", ondelete="CASCADE"))
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    stop: Mapped[str | None] = mapped_column(String(120))
+    boarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dropped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    missed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # expected but not on the bus
+    texted: Mapped[list] = mapped_column(JSON, default=list)  # events the parent was told about
+    checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

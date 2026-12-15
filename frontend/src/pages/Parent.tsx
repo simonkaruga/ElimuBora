@@ -31,7 +31,7 @@ export default function ParentApp() {
         {offline && <Alert tone="warn">You are offline. Showing the last balances saved on this phone.</Alert>}
         {others.length > 0 && <Alert tone="info">You also have children at {others.map((o) => o.school).join(", ")}. Sign out and in again to switch.</Alert>}
         {child ? (
-          <ChildView child={child} onBack={() => setChild(null)} onPay={() => setPaying(child)} />
+          <ChildView child={child} paybill={data?.school.paybill} onBack={() => setChild(null)} onPay={() => setPaying(child)} />
         ) : (
           <>
             {data?.children.length === 0 && <Card><Empty>No children linked to your number yet. Ask the school office.</Empty></Card>}
@@ -56,25 +56,31 @@ export default function ParentApp() {
   );
 }
 
-function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
+function ChildView({ child, paybill, onBack, onPay }: { child: Json; paybill?: string | null; onBack: () => void; onPay: () => void }) {
   const { me } = useAuth();
-  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning" | "timetable">(has(me, "fees") ? "fees" : "results");
+  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "bus" | "learning" | "timetable">(has(me, "fees") ? "fees" : "results");
   const [learning, setLearning] = useState<Json | null>(null);
   const [week, setWeek] = useState<Json | null | undefined>(undefined);
   const [wallet, setWallet] = useState<Json | null>(null);
+  const [bus, setBus] = useState<Json | null>(null);
+  const [topUp, setTopUp] = useState(false);
   const [st, setSt] = useState<Json | null>(null);
+  const loadWallet = useCallback(() => { cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined); }, [child.id]);
   const [cards, setCards] = useState<Json[] | null>(null);
   const [att, setAtt] = useState<Json[] | null>(null);
   useEffect(() => {
     if (has(me, "fees")) cachedGet(`/parent/children/${child.id}/statement`).then((r) => setSt(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/report-cards`).then((r) => setCards(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
-    if (has(me, "operations")) cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
+    if (has(me, "operations")) {
+      loadWallet();
+      cachedGet(`/parent/children/${child.id}/bus`).then((r) => setBus(r.data)).catch(() => undefined);
+    }
     if (has(me, "learning")) cachedGet(`/lms/child/${child.id}`).then((r) => setLearning(r.data)).catch(() => undefined);
     if (has(me, "timetable")) cachedGet(`/timetable/child/${child.id}`).then((r) => setWeek(r.data.timetable)).catch(() => undefined);
-  }, [child.id, me]);
-  const tabs = ([["fees", "Fees", "fees"], ["results", "Report cards", ""], ["learning", "Homework", "learning"], ["timetable", "Timetable", "timetable"], ["attendance", "Attendance", ""], ["wallet", "Pocket money", "operations"]] as [typeof tab, string, string][])
-    .filter(([, , f]) => has(me, f)).map(([k, l]) => [k, l] as [typeof tab, string]);
+  }, [child.id, me, loadWallet]);
+  const tabs = ([["fees", "Fees", "fees"], ["results", "Report cards", ""], ["learning", "Homework", "learning"], ["timetable", "Timetable", "timetable"], ["attendance", "Attendance", ""], ["wallet", "Pocket money", "operations"], ["bus", "School bus", "operations"]] as [typeof tab, string, string][])
+    .filter(([k, , f]) => has(me, f) && (k !== "bus" || bus?.route || bus?.trips.length)).map(([k, l]) => [k, l] as [typeof tab, string]);
   return (
     <div className="stack">
       <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{has(me, "fees") && child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
@@ -97,14 +103,32 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
         <Card pad={false}>{att.length === 0 ? <Empty>No attendance yet.</Empty> : <table><tbody>{att.map((a) => <tr key={a.day}><td>{date(a.day)}</td><td><Status s={a.status} /></td></tr>)}</tbody></table>}</Card>
       ) : <Empty>Loading…</Empty>)}
       {tab === "wallet" && (wallet ? (
-        <Card pad={false} title={`Pocket money balance: ${kes(wallet.balance_cents)}`}>
+        <Card pad={false} title={`Pocket money balance: ${kes(wallet.balance_cents)}`} actions={child.status === "active" && <button className="btn primary sm" onClick={() => setTopUp(true)}>Top up</button>}>
           {wallet.txns.length === 0 ? <Empty>No pocket money held at school.</Empty> : <table><tbody>{wallet.txns.map((t: Json, i: number) => (
             <tr key={i}><td><div>{t.kind === "deposit" ? "Deposit" : t.kind === "spend" ? "Tuck shop" : "Cash given"}</div><div className="muted small">{date(t.txn_date)} {t.note || ""}</div></td>
               <td className={`num ${t.amount_cents < 0 ? "owe" : "credit"}`}>{kes(t.amount_cents)}</td></tr>
           ))}</tbody></table>}
         </Card>
       ) : <Empty>Loading…</Empty>)}
+      {tab === "bus" && bus && <Bus bus={bus} />}
+      {topUp && <StkPush wallet learner={child} endpoint={`/parent/children/${child.id}/wallet/topup`} onClose={() => { setTopUp(false); loadWallet(); }} onDone={loadWallet}
+        note={paybill && wallet ? `Or pay to Paybill ${paybill} with account ${wallet.account}. The PM in front means pocket money, not fees.` : undefined} />}
     </div>
+  );
+}
+
+const clock = (s: string | null) => (s ? new Date(s).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" }) : "");
+
+function Bus({ bus }: { bus: Json }) {
+  const said = (t: Json) => t.state === "missed" ? "Was not on the bus"
+    : [t.boarded_at && `Got on ${clock(t.boarded_at)}`, t.dropped_at && `${t.direction === "morning" ? "at school" : "got off"} ${clock(t.dropped_at)}`].filter(Boolean).join(", ");
+  return (
+    <Card pad={false} title={bus.route ? `${bus.route.name}${bus.route.vehicle ? ` · ${bus.route.vehicle}` : ""}` : "School bus"}>
+      {bus.route?.stop && <div className="muted small" style={{ padding: "10px 20px", borderBottom: "1px solid var(--line-2)" }}>Stop: {bus.route.stop}{bus.route.pickup_time ? `, picked up at ${bus.route.pickup_time}` : ""}</div>}
+      {bus.trips.length === 0 ? <Empty>No trips recorded in the last two weeks.</Empty> : <table><tbody>{bus.trips.map((t: Json) => (
+        <tr key={t.day + t.direction}><td>{date(t.day)}<div className="muted small">{t.direction === "morning" ? "To school" : "Home"}</div></td><td className={t.state === "missed" ? "owe" : ""}>{said(t)}</td></tr>
+      ))}</tbody></table>}
+    </Card>
   );
 }
 

@@ -10,8 +10,8 @@ from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from . import migrate, worker
 from .db import engine
-from .routers import (academics, account, accounting, assistant, attendance, auth, bank, compliance, dashboard, export,
-                      finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup,
+from .routers import (academics, account, accounting, assistant, attendance, auth, bank, bus, compliance, cover, dashboard,
+                      export, finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup,
                       timetable)
 from .services.ledger import PeriodClosed
 
@@ -51,8 +51,9 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
 
 for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
-          export.router, hr.router, accounting.router, ops.router, lms.router, lms.auth_router, bank.router, timetable.router, assistant.router,
-          insights.router, platform.router, platform.school_router, account.router, jobs.router):
+          export.router, hr.router, accounting.router, ops.router, bus.router, lms.router, lms.auth_router, bank.router,
+          cover.router, timetable.router,  # cover first: its paths would otherwise match /timetable/{id}
+          assistant.router, insights.router, platform.router, platform.school_router, account.router, jobs.router):
     app.include_router(r)
 
 

@@ -13,6 +13,10 @@ class PaymentError(ValueError):
     pass
 
 
+class PocketMoney(PaymentError):
+    """This M-Pesa code is already in the books as pocket money."""
+
+
 def find_learner_by_ref(db: Session, tenant_id: int, bill_ref: str | None) -> Learner | None:
     """Exact admission-number match after normalising typos like 'adm 0123' or '123/'.
 
@@ -45,6 +49,12 @@ def record(db: Session, tenant_id: int, *, amount_cents: int, method: str, learn
                                                    Payment.reference == reference))
         if existing:
             return existing, False
+        if method == "mpesa":
+            from . import wallet
+            t = wallet.find_mpesa(db, tenant_id, reference)
+            if t:
+                who = db.get(Learner, t.learner_id)
+                raise PocketMoney(f"{reference} was already received as pocket money for {who.full_name}")
     if learner_id is None and bill_ref:
         learner = find_learner_by_ref(db, tenant_id, bill_ref)
         if learner:

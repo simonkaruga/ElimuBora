@@ -185,7 +185,7 @@ function Shell() {
         </header>
         {(!online || queued > 0) && (
           <div className="offline-bar">
-            {!online ? "You are offline. Attendance and marks are saved on this device and will sync when you reconnect." : ""}
+            {!online ? "You are offline. Attendance, marks and bus check-ins are saved on this device and will sync when you reconnect." : ""}
             {queued > 0 && ` ${queued} item(s) waiting to sync.`}
             {online && queued > 0 && <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => outbox.flush()}>Sync now</button>}
           </div>
