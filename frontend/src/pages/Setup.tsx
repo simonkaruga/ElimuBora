@@ -274,7 +274,6 @@ function Subscription() {
   return (
     <div className="stack">
       {data.status !== "active" && <Alert tone="error">This account is {data.status}. Contact ElimuBora to restore it.</Alert>}
-      {data.over_free_limit && <Alert tone="warn">The Free plan covers up to {data.free_limit} learners; you have {data.learners}. Choose Core or Complete.</Alert>}
       <div className="grid g3">
         {data.plans.map((p: Json) => (
           <Card key={p.code} title={<>{p.name} {p.code === data.plan.code && <Badge tone="green">current</Badge>}</>}>

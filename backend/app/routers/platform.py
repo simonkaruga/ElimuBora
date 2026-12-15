@@ -24,13 +24,14 @@ school_router = APIRouter(prefix="/api/subscription", tags=["platform"])
 
 PLANS = {
     "free": {"name": "Free", "rate_cents": 0,
-             "summary": "Up to 100 learners: fees, M-Pesa, receipts, parent SMS"},
+             "summary": "Learner records, attendance, CBE and 8-4-4 report cards, parent app (view only)"},
     "core": {"name": "Core", "rate_cents": 3500,
-             "summary": "Everything in Free, any size, plus academics, report cards, HR and payroll, accounting"},
+             "summary": "Free plus fees, M-Pesa, bank and eCitizen matching, STK push, arrears engine, exams and "
+                        "analytics, SMS and WhatsApp"},
     "complete": {"name": "Complete", "rate_cents": 6000,
-                 "summary": "Everything in Core plus LMS and quizzes, WhatsApp assistant, analytics, multi-branch"},
+                 "summary": "Core plus accounting, payroll, capitation and vote heads, KEMIS register, transport, "
+                            "boarding, stores, multi-branch"},
 }
-FREE_LIMIT = 100
 COMMISSION_DAYS = 365  # agents earn on invoices issued in a school's first year
 DUE_DAYS = 30
 
@@ -466,8 +467,7 @@ def subscription(ctx: Ctx = Depends(require("director", "principal", "bursar")))
                           .order_by(PlatformInvoice.issued_on.desc())).all()
     plan = PLANS.get(t.plan, PLANS["core"])
     return {"plan": _plan_out(t.plan if t.plan in PLANS else "core"), "plans": [_plan_out(p) for p in PLANS],
-            "learners": n, "term_estimate_cents": n * plan["rate_cents"], "free_limit": FREE_LIMIT,
-            "over_free_limit": t.plan == "free" and n > FREE_LIMIT,
+            "learners": n, "term_estimate_cents": n * plan["rate_cents"],
             "status": (t.settings or {}).get("platform_status", "active"),
             "paybill": get_settings().platform_paybill, "account": t.slug,
             "invoices": [_invoice(i) for i in invs],
@@ -480,9 +480,6 @@ class PlanIn(BaseModel):
 
 @school_router.post("/plan")
 def change_plan(body: PlanIn, ctx: Ctx = Depends(require("director"))):
-    n = active_learners(ctx.db, ctx.tenant_id)
-    if body.plan == "free" and n > FREE_LIMIT:
-        raise HTTPException(422, f"The Free plan is for up to {FREE_LIMIT} learners; you have {n}")
     old = ctx.tenant.plan
     ctx.tenant.plan = body.plan
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "subscription.plan_changed", "tenant", ctx.tenant_id,
