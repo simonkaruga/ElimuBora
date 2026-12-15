@@ -1,6 +1,24 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { can, FINANCE, useAuth } from "../auth";
 import { Card, Loading, Meter, Page, Stat, useApi } from "../components/ui";
+
+/** Getting-started list for a new school; hides itself once everything is done or dismissed. */
+function Onboarding() {
+  const { data } = useApi("/onboarding");
+  const [hidden, setHidden] = useState(localStorage.getItem("eb_onboarding_hidden") === "1");
+  if (!data || data.complete || hidden) return null;
+  return (
+    <Card title={`Getting started: ${data.done} of ${data.total} done`} actions={<button className="btn sm ghost" onClick={() => { localStorage.setItem("eb_onboarding_hidden", "1"); setHidden(true); }}>Hide</button>}>
+      <Meter pct={(data.done / data.total) * 100} />
+      <ul className="check-list" style={{ marginTop: 10, columns: 2 }}>
+        {data.steps.map((s: { key: string; label: string; done: boolean; link: string }) => (
+          <li key={s.key} className={s.done ? "done" : ""}><span className="dot">{s.done ? "✓" : ""}</span><span className="t">{s.done ? s.label : <Link to={s.link}>{s.label}</Link>}</span></li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
 import { kes } from "../format";
 
 export default function Dashboard() {
@@ -12,6 +30,7 @@ export default function Dashboard() {
   const cap = d.capitation;
   return (
     <Page title={`Good ${new Date().getHours() < 12 ? "morning" : "afternoon"}, ${me!.user.full_name.split(" ")[0]}`} sub={`${d.term || "No current term"} · ${d.learners} active learners`}>
+      <Onboarding />
       <div className="grid g4">
         <Stat k="Collected today" v={kes(d.collected_today_cents)} tone="good" />
         <Stat k="Collected this term" v={kes(d.collected_term_cents)} />

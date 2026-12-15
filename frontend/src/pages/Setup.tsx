@@ -5,13 +5,15 @@ import { Alert, Badge, Card, Empty, Field, Loading, Page, Tabs, useAction, useAp
 import { date } from "../format";
 import { invalidateLookups, useLookups } from "../lookups";
 
-type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics";
+type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription";
 
 export default function Setup() {
   const [tab, setTab] = useState<Tab>("school");
+  const { me } = useAuth();
+  const sub = can(me, "director", "principal", "bursar");
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
-      <Tabs value={tab} onChange={setTab} tabs={[["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : [])} />
       {tab === "school" && <School />}
       {tab === "calendar" && <Calendar />}
       {tab === "grades" && <Grades />}
@@ -19,6 +21,7 @@ export default function Setup() {
       {tab === "staff" && <Staff />}
       {tab === "curriculum" && <Curriculum />}
       {tab === "rubrics" && <Rubrics />}
+      {tab === "subscription" && <Subscription />}
     </Page>
   );
 }
@@ -257,6 +260,42 @@ function Rubrics() {
           </Card>
         ))}
       </div>
+    </div>
+  );
+}
+
+function Subscription() {
+  const { me } = useAuth();
+  const { data, reload } = useApi("/subscription");
+  const { busy, run } = useAction();
+  if (!data) return <Loading />;
+  const change = (plan: string) => confirm(`Switch to ${plan}? The new price applies from next term's invoice.`) &&
+    run(() => api("/subscription/plan", { body: { plan } }), "Plan changed").then(() => reload());
+  return (
+    <div className="stack">
+      {data.status !== "active" && <Alert tone="error">This account is {data.status}. Contact ElimuBora to restore it.</Alert>}
+      {data.over_free_limit && <Alert tone="warn">The Free plan covers up to {data.free_limit} learners; you have {data.learners}. Choose Core or Complete.</Alert>}
+      <div className="grid g3">
+        {data.plans.map((p: Json) => (
+          <Card key={p.code} title={<>{p.name} {p.code === data.plan.code && <Badge tone="green">current</Badge>}</>}>
+            <div className="stack tight">
+              <div style={{ fontSize: 22, fontWeight: 650 }}>{p.rate_cents ? `${p.rate}` : "KES 0"}<span className="muted small"> per learner per term</span></div>
+              <div className="muted small">{p.summary}</div>
+              <div className="small">For your {data.learners} learners: <strong>{p.rate_cents ? `KES ${((p.rate_cents * data.learners) / 100).toLocaleString()}` : "free"}</strong> a term</div>
+              {p.code !== data.plan.code && me?.active.role === "director" && <button className="btn sm" disabled={busy} onClick={() => change(p.code)}>Switch to {p.name}</button>}
+            </div>
+          </Card>
+        ))}
+      </div>
+      <Card pad={false} title="ElimuBora invoices" actions={data.unpaid_cents > 0 && <span className="small">Pay via M-Pesa paybill <strong>{data.paybill}</strong>, account <strong>{data.account}</strong></span>}>
+        {data.invoices.length === 0 ? <Empty>No invoices yet. You are billed once a term for active learners.</Empty> : (
+          <table><thead><tr><th>Invoice</th><th>Term</th><th className="num">Learners</th><th className="num">Amount</th><th>Due</th><th>Status</th></tr></thead>
+            <tbody>{data.invoices.map((i: Json) => (
+              <tr key={i.id}><td>{i.number}</td><td>{i.period}</td><td className="num">{i.learners}</td><td className="num">KES {(i.amount_cents / 100).toLocaleString()}</td><td>{date(i.due_on)}</td>
+                <td><Badge tone={i.status === "paid" ? "green" : i.overdue ? "red" : "amber"}>{i.overdue ? "overdue" : i.status}</Badge></td></tr>
+            ))}</tbody></table>
+        )}
+      </Card>
     </div>
   );
 }

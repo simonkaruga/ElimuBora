@@ -1,0 +1,299 @@
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { Json, papi, PLATFORM_KEY } from "../api";
+import { Alert, Badge, Card, Empty, Field, Loading, Modal, Stat, Status, Tabs, toast, useAction, useForm } from "../components/ui";
+import { date, kes } from "../format";
+
+/** ElimuBora's partner portal: platform admins bill schools and manage agents; agents track leads and commission. */
+export default function Platform() {
+  const [me, setMe] = useState<Json | null>(null);
+  const [loading, setLoading] = useState(!!localStorage.getItem(PLATFORM_KEY));
+  useEffect(() => {
+    if (!localStorage.getItem(PLATFORM_KEY)) return;
+    papi("/me").then(setMe).catch(() => undefined).finally(() => setLoading(false));
+  }, []);
+  if (loading) return <Loading />;
+  if (!me) return <PlatformLogin onIn={(r) => { localStorage.setItem(PLATFORM_KEY, r.token); setMe(r.me); }} />;
+  const out = () => { localStorage.removeItem(PLATFORM_KEY); setMe(null); };
+  return (
+    <div style={{ minHeight: "100vh" }}>
+      <header className="topbar" style={{ background: "var(--green-900)", color: "#fff", borderColor: "transparent" }}>
+        <div className="row"><img src="/icon.svg" width={26} alt="" /><strong>ElimuBora partner portal</strong><Badge tone={me.role === "admin" ? "blue" : "green"}>{me.role}</Badge></div>
+        <div className="row"><span className="small">{me.full_name}{me.agent_code && <> · code <strong>{me.agent_code}</strong></>}</span>
+          <button className="btn sm" onClick={out}>Sign out</button></div>
+      </header>
+      <main className="content" style={{ margin: "0 auto" }}>{me.role === "admin" ? <Admin /> : <Agent me={me} />}</main>
+    </div>
+  );
+}
+
+function PlatformLogin({ onIn }: { onIn: (r: Json) => void }) {
+  const [identifier, setId] = useState("");
+  const [password, setPw] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      onIn(await papi("/login", { body: { identifier, password } }));
+    } catch (ex) {
+      setErr((ex as Error).message);
+    }
+  };
+  return (
+    <div className="auth-form" style={{ minHeight: "100vh" }}>
+      <div className="card card-pad stack">
+        <div className="brand" style={{ color: "var(--green-900)", padding: 0 }}><img src="/icon.svg" alt="" /> Partner portal</div>
+        <p className="muted" style={{ margin: 0 }}>For ElimuBora staff and sales agents. Schools sign in at <a href="/login">/login</a>.</p>
+        {err && <Alert tone="error">{err}</Alert>}
+        <form className="form" onSubmit={submit}>
+          <Field label="Phone or email"><input autoFocus value={identifier} onChange={(e) => setId(e.target.value)} required /></Field>
+          <Field label="Password"><input type="password" value={password} onChange={(e) => setPw(e.target.value)} required /></Field>
+          <button className="btn primary lg">Sign in</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function usePapi<T = Json>(path: string) {
+  const [data, setData] = useState<T | null>(null);
+  const reload = useCallback(() => papi<T>(path).then(setData).catch((e) => toast(e.message, true)), [path]);
+  useEffect(() => { reload(); }, [reload]);
+  return { data, reload };
+}
+
+// ------------------------------------------------------------------ admin
+
+type ATab = "overview" | "schools" | "invoices" | "agents" | "commissions";
+
+function Admin() {
+  const [tab, setTab] = useState<ATab>("overview");
+  return (
+    <div className="stack">
+      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["agents", "Agents"], ["commissions", "Commissions"]]} />
+      {tab === "overview" && <Overview />}
+      {tab === "schools" && <Schools />}
+      {tab === "invoices" && <Invoices />}
+      {tab === "agents" && <Agents />}
+      {tab === "commissions" && <Commissions />}
+    </div>
+  );
+}
+
+function Overview() {
+  const { data } = usePapi("/overview");
+  if (!data) return <Loading />;
+  const g = data.gate;
+  return (
+    <div className="stack">
+      <div className="grid g4">
+        <Stat k="Paying schools (12 months)" v={data.paying_schools} s={`phase 4 gate: ${g.paying_target} paying`} tone={data.paying_schools >= g.paying_target ? "good" : undefined} />
+        <Stat k="Churn" v={`${data.churn_pct}%`} s={`target under ${g.churn_target_pct}% · ${data.churned} churned`} tone={data.churn_pct < g.churn_target_pct ? "good" : "bad"} />
+        <Stat k="Schools on ElimuBora" v={data.schools} s={Object.entries(data.by_plan).map(([p, n]) => `${n} ${p}`).join(" · ")} />
+        <Stat k="Learners" v={data.learners.toLocaleString()} />
+        <Stat k="Collected, 12 months" v={kes(data.collected_12m_cents)} tone="good" />
+        <Stat k="Unpaid invoices" v={kes(data.unpaid_cents)} tone={data.unpaid_cents ? "warn" : undefined} />
+        <Stat k="Agent commission due" v={kes(data.commissions_due_cents)} />
+        <Stat k="Active agents" v={data.agents} />
+      </div>
+    </div>
+  );
+}
+
+function Schools() {
+  const { data, reload } = usePapi<Json[]>("/schools");
+  const { run } = useAction();
+  const patch = (id: number, body: Json) => run(() => papi(`/schools/${id}`, { method: "PATCH", body }), "Saved").then(reload);
+  return (
+    <Card pad={false} title={data ? `${data.length} schools` : "Schools"}>
+      {!data ? <Loading /> : <div className="table-wrap"><table>
+        <thead><tr><th>School</th><th>Agent</th><th className="num">Learners</th><th className="num">Per term</th><th className="num">Unpaid</th><th>Plan</th><th>Status</th></tr></thead>
+        <tbody>{data.map((s) => (
+          <tr key={s.id}>
+            <td><strong>{s.name}</strong><div className="muted small">{s.county || "—"} · since {date(s.signed_on)}</div></td>
+            <td>{s.agent || <span className="muted">self-serve</span>}</td>
+            <td className="num">{s.learners}</td><td className="num">{kes(s.term_value_cents)}</td>
+            <td className="num">{s.unpaid_cents ? <span className="owe">{kes(s.unpaid_cents)}</span> : "—"}</td>
+            <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 0 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select></td>
+            <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 0 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select></td>
+          </tr>))}</tbody></table></div>}
+    </Card>
+  );
+}
+
+function Invoices() {
+  const [status, setStatus] = useState("");
+  const { data, reload } = usePapi<Json[]>(`/invoices${status ? `?status=${status}` : ""}`);
+  const [paying, setPaying] = useState<Json | null>(null);
+  const [ref, setRef] = useState("");
+  const { busy, run } = useAction();
+  const generate = () => run(() => papi("/invoices/generate", { method: "POST" }), (r) => r.issued ? `${r.issued} invoices issued, ${kes(r.amount_cents)}` : "Every paying school is already billed for this period").then(reload);
+  const paid = () => run(() => papi(`/invoices/${paying!.id}/paid`, { body: { reference: ref || null } }), (r) => r.commission_cents ? `Paid; agent earns ${kes(r.commission_cents)}` : "Marked paid").then((r) => { if (r) { setPaying(null); setRef(""); reload(); } });
+  const voidIt = (i: Json) => confirm(`Void ${i.number}?`) && run(() => papi(`/invoices/${i.id}/void`, { method: "POST" }), "Voided").then(reload);
+  return (
+    <Card pad={false} title="Subscription invoices" actions={<>
+      <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All</option><option value="unpaid">Unpaid</option><option value="paid">Paid</option><option value="void">Void</option></select>
+      <button className="btn primary sm" disabled={busy} onClick={generate}>Bill this term</button></>}>
+      {!data ? <Loading /> : data.length === 0 ? <Empty>No invoices yet. "Bill this term" charges each school its active learners × plan price, once per term.</Empty> : (
+        <div className="table-wrap"><table>
+          <thead><tr><th>Invoice</th><th>School</th><th>Period</th><th className="num">Learners × rate</th><th className="num">Amount</th><th>Due</th><th>Status</th><th></th></tr></thead>
+          <tbody>{data.map((i) => (
+            <tr key={i.id}>
+              <td>{i.number}</td><td>{i.school}</td><td>{i.period} <span className="muted small">{i.plan}</span></td>
+              <td className="num">{i.learners} × {kes(i.rate_cents)}</td><td className="num"><strong>{kes(i.amount_cents)}</strong></td>
+              <td>{date(i.due_on)} {i.overdue && <Badge tone="red">overdue</Badge>}</td><td><Status s={i.status} />{i.reference && <div className="muted small">{i.reference}</div>}</td>
+              <td className="num">{i.status === "unpaid" && <div className="toolbar" style={{ justifyContent: "flex-end" }}><button className="btn sm primary" onClick={() => setPaying(i)}>Paid</button><button className="btn sm ghost" onClick={() => voidIt(i)}>Void</button></div>}</td>
+            </tr>))}</tbody></table></div>
+      )}
+      {paying && <Modal title={`Record payment: ${paying.number}`} onClose={() => setPaying(null)} footer={<button className="btn primary" disabled={busy} onClick={paid}>Mark paid</button>}>
+        <div className="form"><div>{paying.school}: <strong>{kes(paying.amount_cents)}</strong></div><Field label="M-Pesa or bank reference"><input autoFocus value={ref} onChange={(e) => setRef(e.target.value)} /></Field></div>
+      </Modal>}
+    </Card>
+  );
+}
+
+function Agents() {
+  const { data, reload } = usePapi<Json[]>("/agents");
+  const { f, bind, reset } = useForm({ full_name: "", phone: "", password: "", county: "", commission_pct: "12.5" });
+  const { busy, run } = useAction();
+  const add = () => run(() => papi("/agents", { body: { ...f, county: f.county || null, commission_pct: Number(f.commission_pct) } }), (r) => `Agent added with code ${r.agent_code}`).then((r) => { if (r) { reset(); reload(); } });
+  const patch = (id: number, body: Json) => run(() => papi(`/agents/${id}`, { method: "PATCH", body }), "Saved").then(reload);
+  return (
+    <div className="grid g2">
+      <Card pad={false} title="Agents">
+        {!data ? <Loading /> : data.length === 0 ? <Empty>No agents yet.</Empty> : (
+          <table><thead><tr><th>Agent</th><th className="num">Schools</th><th className="num">Leads</th><th className="num">Due</th><th className="num">Paid</th><th>%</th></tr></thead>
+            <tbody>{data.map((a) => (
+              <tr key={a.id} style={a.is_active ? undefined : { opacity: 0.5 }}>
+                <td><strong>{a.full_name}</strong> <Badge>{a.agent_code}</Badge><div className="muted small">{a.phone} · {a.county || "—"}</div></td>
+                <td className="num">{a.schools}</td><td className="num">{a.leads}</td><td className="num">{kes(a.due_cents)}</td><td className="num">{kes(a.paid_cents)}</td>
+                <td><select value={a.commission_pct} onChange={(e) => patch(a.id, { commission_pct: Number(e.target.value) })} style={{ minWidth: 0 }}>{[10, 12.5, 15].map((p) => <option key={p} value={p}>{p}%</option>)}</select>
+                  <button className="btn sm ghost" onClick={() => patch(a.id, { is_active: !a.is_active })}>{a.is_active ? "Disable" : "Enable"}</button></td>
+              </tr>))}</tbody></table>
+        )}
+      </Card>
+      <Card title="Add an agent">
+        <div className="form">
+          <Field label="Full name"><input {...bind("full_name")} /></Field>
+          <div className="form cols"><Field label="Phone"><input inputMode="tel" {...bind("phone")} /></Field><Field label="County"><input {...bind("county")} /></Field></div>
+          <div className="form cols"><Field label="Starting password"><input type="password" {...bind("password")} /></Field>
+            <Field label="Commission" hint="Of the school's first-year revenue"><select {...bind("commission_pct")}><option value="10">10%</option><option value="12.5">12.5%</option><option value="15">15%</option></select></Field></div>
+          <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={add}>Add agent</button>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function Commissions() {
+  const { data, reload } = usePapi<Json[]>("/commissions");
+  const { run } = useAction();
+  const pay = (c: Json) => run(() => papi(`/commissions/${c.id}/paid`, { method: "POST" }), "Commission marked paid").then(reload);
+  return (
+    <Card pad={false} title="Agent commissions" actions={data && <span className="muted small">Due: <strong>{kes(data.filter((c) => c.status === "due").reduce((s, c) => s + c.amount_cents, 0))}</strong></span>}>
+      {!data ? <Loading /> : data.length === 0 ? <Empty>No commissions yet. They are earned when a school an agent brought in pays an invoice in its first year.</Empty> : (
+        <table><thead><tr><th>Agent</th><th>School</th><th>Invoice</th><th className="num">Amount</th><th>Status</th><th></th></tr></thead>
+          <tbody>{data.map((c) => (
+            <tr key={c.id}><td>{c.agent}</td><td>{c.school}</td><td>{c.invoice}</td><td className="num">{kes(c.amount_cents)}</td><td><Status s={c.status} /> {c.paid_on && <span className="muted small">{date(c.paid_on)}</span>}</td>
+              <td className="num">{c.status === "due" && <button className="btn sm" onClick={() => pay(c)}>Mark paid</button>}</td></tr>
+          ))}</tbody></table>
+      )}
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ agent
+
+type GTab = "schools" | "leads" | "commissions" | "signup";
+const LEAD_TONE: Record<string, "green" | "amber" | "red" | "blue"> = { prospect: "blue", demo: "amber", pilot: "amber", signed: "green", lost: "red" };
+
+function Agent({ me }: { me: Json }) {
+  const [tab, setTab] = useState<GTab>("leads");
+  const schools = usePapi<Json[]>("/agent/schools");
+  const comm = usePapi("/agent/commissions");
+  return (
+    <div className="stack">
+      <div className="grid g4">
+        <Stat k="Schools signed" v={schools.data?.length ?? "—"} />
+        <Stat k="Learners in your schools" v={schools.data ? schools.data.reduce((s, x) => s + x.learners, 0) : "—"} />
+        <Stat k="Commission due to you" v={comm.data ? kes(comm.data.due_cents) : "—"} tone="good" />
+        <Stat k="Paid to you" v={comm.data ? kes(comm.data.paid_cents) : "—"} />
+      </div>
+      <Alert tone="info">Schools that sign up with your code <strong>{me.agent_code}</strong> are yours. You earn {me.commission_pct}% of what each pays ElimuBora in its first 12 months.</Alert>
+      <Tabs value={tab} onChange={setTab} tabs={[["leads", "Leads"], ["schools", "My schools"], ["commissions", "Commission"], ["signup", "Sign up a school"]]} />
+      {tab === "leads" && <Leads />}
+      {tab === "schools" && (
+        <Card pad={false}>{!schools.data ? <Loading /> : schools.data.length === 0 ? <Empty>No schools yet.</Empty> : (
+          <table><thead><tr><th>School</th><th>Plan</th><th className="num">Learners</th><th className="num">Billed</th><th className="num">You earned</th><th>Earning until</th></tr></thead>
+            <tbody>{schools.data.map((s) => (
+              <tr key={s.tenant_id}><td><strong>{s.name}</strong><div className="muted small">{s.county} · signed {date(s.signed_on)}</div></td><td>{s.plan} {s.status !== "active" && <Status s={s.status} />}</td>
+                <td className="num">{s.learners}</td><td className="num">{kes(s.billed_cents)}</td><td className="num credit">{kes(s.earned_cents)}</td><td>{date(s.commission_ends)} {!s.earning && <Badge>ended</Badge>}</td></tr>
+            ))}</tbody></table>)}</Card>
+      )}
+      {tab === "commissions" && (
+        <Card pad={false}>{!comm.data ? <Loading /> : comm.data.items.length === 0 ? <Empty>Nothing yet: commission is earned when your schools pay.</Empty> : (
+          <table><thead><tr><th>School</th><th>Invoice</th><th className="num">Amount</th><th>Status</th></tr></thead>
+            <tbody>{comm.data.items.map((c: Json) => <tr key={c.id}><td>{c.school}</td><td>{c.invoice}</td><td className="num">{kes(c.amount_cents)}</td><td><Status s={c.status} /> {c.paid_on && date(c.paid_on)}</td></tr>)}</tbody></table>)}</Card>
+      )}
+      {tab === "signup" && <AgentSignup onDone={() => { schools.reload(); setTab("schools"); }} />}
+    </div>
+  );
+}
+
+function Leads() {
+  const { data, reload } = usePapi<Json[]>("/agent/leads");
+  const [edit, setEdit] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  const save = () => run(() => papi(edit!.id ? `/agent/leads/${edit!.id}` : "/agent/leads", { method: edit!.id ? "PATCH" : "POST", body: { ...edit, learners_estimate: edit!.learners_estimate ? Number(edit!.learners_estimate) : null } }), "Lead saved").then((r) => { if (r) { setEdit(null); reload(); } });
+  const pipeline = (data || []).filter((l) => !["signed", "lost"].includes(l.status));
+  return (
+    <Card pad={false} title={data ? `${pipeline.length} in the pipeline · ${kes(pipeline.reduce((s, l) => s + l.term_value_cents, 0))} a term on Core` : "Leads"}
+      actions={<button className="btn primary sm" onClick={() => setEdit({ school_name: "", contact_name: "", phone: "", county: "", learners_estimate: "", status: "prospect", notes: "" })}>Add lead</button>}>
+      {!data ? <Loading /> : data.length === 0 ? <Empty>No leads yet.</Empty> : (
+        <table><thead><tr><th>School</th><th>Contact</th><th className="num">Learners</th><th>Stage</th><th>Updated</th></tr></thead>
+          <tbody>{data.map((l) => (
+            <tr key={l.id} className="click" onClick={() => setEdit({ ...l, learners_estimate: l.learners_estimate ?? "", notes: l.notes || "", contact_name: l.contact_name || "", phone: l.phone || "", county: l.county || "" })}>
+              <td><strong>{l.school_name}</strong><div className="muted small">{l.county}</div></td><td>{l.contact_name}<div className="muted small">{l.phone}</div></td>
+              <td className="num">{l.learners_estimate ?? "—"}</td><td><Badge tone={LEAD_TONE[l.status]}>{l.status}</Badge></td><td>{date(l.updated_at)}</td></tr>
+          ))}</tbody></table>
+      )}
+      {edit && <Modal title={edit.id ? edit.school_name : "New lead"} onClose={() => setEdit(null)} footer={<button className="btn primary" disabled={busy || edit.school_name.length < 3} onClick={save}>Save</button>}>
+        <div className="form">
+          <Field label="School"><input value={edit.school_name} onChange={(e) => setEdit({ ...edit, school_name: e.target.value })} /></Field>
+          <div className="form cols">
+            <Field label="Contact person"><input value={edit.contact_name} onChange={(e) => setEdit({ ...edit, contact_name: e.target.value })} /></Field>
+            <Field label="Phone"><input value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
+            <Field label="County"><input value={edit.county} onChange={(e) => setEdit({ ...edit, county: e.target.value })} /></Field>
+            <Field label="Learners (estimate)"><input inputMode="numeric" value={edit.learners_estimate} onChange={(e) => setEdit({ ...edit, learners_estimate: e.target.value })} /></Field>
+          </div>
+          <Field label="Stage"><div className="seg">{["prospect", "demo", "pilot", "signed", "lost"].map((s) => <button key={s} className={edit.status === s ? "on" : ""} onClick={() => setEdit({ ...edit, status: s })}>{s}</button>)}</div></Field>
+          <Field label="Notes"><textarea value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></Field>
+        </div>
+      </Modal>}
+    </Card>
+  );
+}
+
+function AgentSignup({ onDone }: { onDone: () => void }) {
+  const { f, setF, bind } = useForm({ school_name: "", kind: "private", county: "", full_name: "", phone: "", email: "", password: "", plan: "core" });
+  const { busy, run } = useAction();
+  const go = () => run(() => papi("/agent/signup", { body: { ...f, email: f.email || null, county: f.county || null } }), (r) => `${r.name} is set up and credited to you`).then((r) => r && onDone());
+  return (
+    <Card title="Sign up a school on its behalf">
+      <div className="form" style={{ maxWidth: 560 }}>
+        <Field label="School name"><input {...bind("school_name")} /></Field>
+        <div className="form cols">
+          <Field label="Type"><select {...bind("kind")}><option value="private">Private</option><option value="public">Public</option></select></Field>
+          <Field label="County"><input {...bind("county")} /></Field>
+        </div>
+        <Field label="Plan"><div className="seg">{[["free", "Free"], ["core", "Core · KES 35"], ["complete", "Complete · KES 60"]].map(([k, l]) => <button key={k} className={f.plan === k ? "on" : ""} onClick={() => setF({ ...f, plan: k })}>{l}</button>)}</div></Field>
+        <div className="form cols">
+          <Field label="Director / head's name"><input {...bind("full_name")} /></Field>
+          <Field label="Their phone"><input inputMode="tel" {...bind("phone")} /></Field>
+          <Field label="Email (optional)"><input {...bind("email")} /></Field>
+          <Field label="Starting password" hint="They are told to change it"><input {...bind("password")} /></Field>
+        </div>
+        <button className="btn primary" disabled={busy || !f.school_name || !f.full_name || !f.phone || f.password.length < 8} onClick={go}>Create school</button>
+      </div>
+    </Card>
+  );
+}

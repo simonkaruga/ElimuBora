@@ -3,7 +3,7 @@ import { api, Json } from "../api";
 import { useAuth } from "../auth";
 import { Alert, Field } from "../components/ui";
 
-type Mode = "staff" | "parent" | "signup";
+type Mode = "staff" | "parent" | "learner" | "signup";
 
 export default function Login() {
   const { signIn } = useAuth();
@@ -52,13 +52,16 @@ export default function Login() {
             <>
               <div className="seg" style={{ alignSelf: "flex-start" }}>
                 <button className={mode === "parent" ? "on" : ""} onClick={() => setMode("parent")}>Parent</button>
+                <button className={mode === "learner" ? "on" : ""} onClick={() => setMode("learner")}>Learner</button>
                 <button className={mode === "staff" ? "on" : ""} onClick={() => setMode("staff")}>Staff</button>
                 <button className={mode === "signup" ? "on" : ""} onClick={() => setMode("signup")}>New school</button>
               </div>
               {err && <Alert tone="error">{err}</Alert>}
               {mode === "parent" && <ParentLogin wrap={wrap} finish={finish} busy={busy} />}
+              {mode === "learner" && <LearnerLogin wrap={wrap} finish={finish} busy={busy} />}
               {mode === "staff" && <StaffLogin wrap={wrap} finish={finish} busy={busy} />}
               {mode === "signup" && <Signup wrap={wrap} finish={finish} busy={busy} />}
+              <p className="muted small" style={{ margin: 0, textAlign: "center" }}>ElimuBora staff or sales agent? <a href="/platform">Partner portal</a></p>
             </>
           )}
         </div>
@@ -98,6 +101,20 @@ function ParentLogin({ wrap, finish, busy }: P) {
   );
 }
 
+function LearnerLogin({ wrap, finish, busy }: P) {
+  const [f, setF] = useState({ school_code: localStorage.getItem("eb_school_code") || "", admission_no: "", pin: "" });
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  return (
+    <form className="form" onSubmit={wrap(async () => { localStorage.setItem("eb_school_code", f.school_code); await finish(await api("/auth/learner-login", { body: f })); })}>
+      <h2>Learner sign in</h2>
+      <Field label="School code" hint="On the slip from your teacher"><input autoCapitalize="none" value={f.school_code} onChange={set("school_code")} required /></Field>
+      <Field label="Admission number"><input autoFocus={!!f.school_code} value={f.admission_no} onChange={set("admission_no")} required /></Field>
+      <Field label="PIN"><input inputMode="numeric" type="password" maxLength={6} value={f.pin} onChange={set("pin")} required style={{ letterSpacing: 6 }} /></Field>
+      <button className="btn primary lg" disabled={busy}>Sign in</button>
+    </form>
+  );
+}
+
 function StaffLogin({ wrap, finish, busy }: P) {
   const [identifier, setId] = useState("");
   const [password, setPw] = useState("");
@@ -112,12 +129,12 @@ function StaffLogin({ wrap, finish, busy }: P) {
 }
 
 function Signup({ wrap, finish, busy }: P) {
-  const [f, setF] = useState({ school_name: "", kind: "private", full_name: "", phone: "", email: "", password: "", county: "" });
+  const [f, setF] = useState({ school_name: "", kind: "private", full_name: "", phone: "", email: "", password: "", county: "", agent_code: new URLSearchParams(location.search).get("agent") || "" });
   const [levels, setLevels] = useState<string[]>(["pre_primary", "primary", "junior"]);
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const toggle = (l: string) => setLevels(levels.includes(l) ? levels.filter((x) => x !== l) : [...levels, l]);
   return (
-    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/signup", { body: { ...f, email: f.email || null, levels } })))}>
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/signup", { body: { ...f, email: f.email || null, agent_code: f.agent_code || null, levels } })))}>
       <h2>Start your school — free, no setup fee</h2>
       <Field label="School name"><input value={f.school_name} onChange={set("school_name")} required /></Field>
       <div className="form cols">
@@ -140,6 +157,7 @@ function Signup({ wrap, finish, busy }: P) {
         <Field label="Email (optional)"><input type="email" value={f.email} onChange={set("email")} /></Field>
       </div>
       <Field label="Password" hint="At least 8 characters"><input type="password" value={f.password} onChange={set("password")} required minLength={8} /></Field>
+      <Field label="Agent code (optional)" hint="If an ElimuBora agent helped you"><input value={f.agent_code} onChange={set("agent_code")} /></Field>
       <button className="btn primary lg" disabled={busy}>Create school</button>
     </form>
   );

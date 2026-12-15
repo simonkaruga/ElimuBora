@@ -15,6 +15,11 @@ import Dashboard from "./pages/Dashboard";
 import Exams from "./pages/Exams";
 import Expenses from "./pages/Expenses";
 import Fees from "./pages/Fees";
+import Group from "./pages/Group";
+import Insights from "./pages/Insights";
+import LearnerApp from "./pages/LearnerApp";
+import Lms from "./pages/Lms";
+import Platform from "./pages/Platform";
 import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
@@ -97,6 +102,11 @@ function Shell() {
       { to: "/assessment", label: "CBE assessment" },
       { to: "/exams", label: "Exams & analysis" },
       { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
+      { to: "/learning", label: "Homework & quizzes" },
+    ]],
+    ["Insights", [
+      { to: "/insights", label: "Ask, warnings & trends" },
+      { to: "/group", label: "Group & branches", roles: ["director"] },
     ]],
     ["Operations", [
       { to: "/transport", label: "Transport" },
@@ -195,6 +205,9 @@ function Shell() {
             <Route path="/library" element={<Library />} />
             <Route path="/stores" element={<Stores />} />
             <Route path="/pocket-money" element={<PocketMoney />} />
+            <Route path="/learning" element={<Lms />} />
+            <Route path="/insights" element={<Insights />} />
+            <Route path="/group" element={<Group />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
         </main>
@@ -208,8 +221,9 @@ export default function App() {
   if (loading) return <Loading />;
   return (
     <Routes>
+      <Route path="/platform/*" element={<Platform />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />
-      <Route path="/*" element={!me ? <Navigate to="/login" /> : ["parent", "learner"].includes(me.active.role) ? <ParentApp /> : <Shell />} />
+      <Route path="/*" element={!me ? <Navigate to="/login" /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
     </Routes>
   );
 }

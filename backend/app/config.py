@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     # WhatsApp Cloud API (optional). When set, OTPs and receipts are also sent over WhatsApp.
     whatsapp_token: str = ""
     whatsapp_phone_number_id: str = ""
+    whatsapp_verify_token: str = "dev-whatsapp-verify"  # echoed back when Meta verifies the webhook
+    whatsapp_app_secret: str = ""  # when set, inbound webhooks must carry a valid X-Hub-Signature-256
+    inbound_sms_token: str = "dev-inbound-sms"  # ?token= on the Africa's Talking incoming-SMS callback
+    platform_paybill: str = "4123456"  # ElimuBora's own paybill shown on subscription invoices
 
     # M-Pesa Daraja: "simulate" runs fully offline; "sandbox"/"production" call Safaricom.
     mpesa_env: str = "simulate"

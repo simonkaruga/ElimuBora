@@ -29,11 +29,16 @@ def run() -> None:
     existing = db.scalar(select(Tenant).where(Tenant.slug == "demo-academy"))
     if existing:
         from .models import StaffProfile
+        from .models import LearnerAccount
         if db.scalar(select(StaffProfile.id).where(StaffProfile.tenant_id == existing.id)) is None:
             seed_phase3(db, existing)
             print("Added HR, payroll, accounting and operations data to the existing demo school.")
+        if db.scalar(select(LearnerAccount.id).where(LearnerAccount.tenant_id == existing.id)) is None:
+            seed_phase4(db, existing)
+            print("Added LMS, assistant, branches and partner-portal data to the existing demo school.")
         else:
             print("Demo school already exists.")
+        print_logins()
         return
     rnd = random.Random(7)
     t = Tenant(name="Demo Academy Naivasha", slug="demo-academy", kind="private", county="Nakuru",
@@ -137,9 +142,158 @@ def run() -> None:
                        due_on=today - timedelta(days=3)))
     db.commit()
     seed_phase3(db, t)
+    seed_phase4(db, t)
     print(f"Demo school created with {len(learners)} learners.")
-    print("Staff login: phone 0700000001 (director) / 0700000002 (bursar), password demo1234")
+    print_logins()
+
+
+def print_logins() -> None:
+    print("Staff login: phone 0700000001 (director) / 0700000002 (bursar) / 0700000004 (teacher), password demo1234")
     print("Parent login: phone 0722000001 via OTP (code shown on screen in debug mode)")
+    print(f"Learner login: school code demo-academy, admission no {DEMO_LEARNER_ADM or '(first Grade 7 learner)'}, "
+          f"PIN {DEMO_PIN}")
+    print("Partner portal (/platform): admin 0700000099, agent 0700000098, password demo1234")
+
+
+DEMO_PIN = "123456"
+DEMO_LEARNER_ADM: str | None = None
+
+
+def seed_phase4(db, t: Tenant) -> None:
+    """Learner logins, notes, homework and a quiz with attempts; assistant conversations; branches;
+    ElimuBora's own admin and agent with a lead, an invoice and a commission."""
+    global DEMO_LEARNER_ADM
+    from .deps import Ctx
+    from .models import AgentLead, AgentSchool, Branch, LearnerAccount, PlatformUser, Stream as StreamM
+    from .routers import lms, platform
+    from .services import assistant
+
+    def ctx_for(phone: str) -> Ctx:
+        u = db.scalar(select(User).where(User.phone == phone))
+        m = db.scalar(select(Membership).where(Membership.user_id == u.id, Membership.tenant_id == t.id))
+        return Ctx(db=db, user=u, membership=m, tenant=t)
+
+    teacher = ctx_for("254700000004")
+    today = date.today()
+    g7 = db.scalar(select(Grade).where(Grade.tenant_id == t.id, Grade.name == "Grade 7"))
+    stream = db.scalar(select(StreamM).where(StreamM.grade_id == g7.id).order_by(StreamM.id))
+    subj = {s.code: s.id for s in db.scalars(select(Subject).where(Subject.tenant_id == t.id))}
+
+    # ---- learner logins for one class; the first learner gets a known PIN for the demo
+    lms.create_accounts(lms.AccountsIn(stream_id=stream.id), teacher)
+    accts = db.scalars(select(LearnerAccount).where(LearnerAccount.tenant_id == t.id)
+                       .order_by(LearnerAccount.learner_id)).all()
+    first = db.get(Learner, accts[0].learner_id)
+    accts[0].pin_hash = lms._pin_hash(first.id, DEMO_PIN)
+    DEMO_LEARNER_ADM = first.admission_no
+    db.commit()
+
+    def learner_ctx(a: LearnerAccount) -> Ctx:
+        u = db.get(User, a.user_id)
+        m = db.scalar(select(Membership).where(Membership.user_id == u.id, Membership.role == "learner"))
+        return Ctx(db=db, user=u, membership=m, tenant=t)
+
+    # ---- notes and links
+    lms.add_resource(lms.ResourceIn(grade_id=g7.id, subject_id=subj.get("MAT"), kind="note",
+                                    title="Fractions: adding unlike denominators",
+                                    body="Find a common denominator first.\n1/2 + 1/3 = 3/6 + 2/6 = 5/6.\n"
+                                         "Always simplify your answer."), teacher)
+    lms.add_resource(lms.ResourceIn(grade_id=g7.id, subject_id=subj.get("ISC"), kind="video",
+                                    title="Separating mixtures (video)",
+                                    url="https://www.youtube.com/results?search_query=separating+mixtures"), teacher)
+    lms.add_resource(lms.ResourceIn(grade_id=g7.id, stream_id=stream.id, subject_id=subj.get("ENG"), kind="link",
+                                    title="Class reading list",
+                                    url="https://kicd.ac.ke/"), teacher)
+
+    # ---- homework: one past (submitted and marked), one coming up
+    past = lms.add_assignment(lms.AssignmentIn(grade_id=g7.id, subject_id=subj.get("ENG"),
+                                               title="Composition: My best day", due_on=today - timedelta(days=3),
+                                               max_score=20, instructions="About 250 words."), teacher)
+    lms.add_assignment(lms.AssignmentIn(grade_id=g7.id, subject_id=subj.get("MAT"), title="Exercise 4B, Q1-10",
+                                        due_on=today + timedelta(days=4), max_score=10,
+                                        instructions="Show your working."), teacher)
+    marks = []
+    for i, a in enumerate(accts[:-1]):
+        lc = learner_ctx(a)
+        lms.submit_homework(past["id"], lms.SubmitIn(answer="My best day was the school sports day ..."), lc)
+        if i % 3 != 2:
+            marks.append(lms.MarkIn(learner_id=a.learner_id, score=10 + (i * 3) % 10,
+                                    feedback="Good structure; watch your tenses."))
+    lms.mark_assignment(past["id"], marks, teacher)
+
+    # ---- a published quiz, sat by most of the class
+    q = lms.create_quiz(lms.QuizIn(
+        grade_id=g7.id, subject_id=subj.get("MAT"), title="Fractions quick check", time_limit_minutes=15,
+        max_attempts=2, instructions="Five questions. You have 15 minutes.",
+        questions=[
+            lms.QuestionIn(kind="single", prompt="1/2 + 1/4 = ?", options=["3/4", "2/6", "1/8", "1"], answer=[0],
+                           points=2, explanation="1/2 = 2/4, so 2/4 + 1/4 = 3/4."),
+            lms.QuestionIn(kind="multi", prompt="Which are equal to 1/2?", options=["2/4", "3/6", "2/3", "5/10"],
+                           answer=[0, 1, 3]),
+            lms.QuestionIn(kind="truefalse", prompt="0.25 is the same as 1/4.", options=["True", "False"],
+                           answer=[0]),
+            lms.QuestionIn(kind="short", prompt="Write 3/4 as a decimal.", answer=["0.75"]),
+            lms.QuestionIn(kind="single", prompt="Which is largest?", options=["2/3", "3/5", "5/8"], answer=[0]),
+        ]), teacher)
+    lms.publish_quiz(q["id"], True, False, teacher)
+    for i, a in enumerate(accts[:-2]):
+        lc = learner_ctx(a)
+        st = lms.start_quiz(q["id"], lc)
+        ids = [str(x["id"]) for x in st["quiz"]["questions"]]
+        right = [[0], [0, 1, 3], [0], ["0.75"], [0]]
+        wrong = [[1], [0, 2], [1], ["0.7"], [2]]
+        ans = {ids[k]: (right[k] if (i + k) % 4 else wrong[k]) for k in range(5)}
+        lms.submit_quiz(st["attempt_id"], lms.AnswersIn(answers=ans), lc)
+
+    # ---- parent assistant conversations (simulated: no M-Pesa prompt goes out)
+    for text in ("Hi", "balance", "matokeo ya mtihani", "homework", "pay 2000", "asante"):
+        assistant.reply(db, "0722000001", text, "whatsapp", simulate=True)
+    db.commit()
+
+    # ---- branches
+    main = db.scalar(select(Branch).where(Branch.tenant_id == t.id).order_by(Branch.id))  # made at signup
+    if main is None:
+        main = Branch(tenant_id=t.id, name="Main campus")
+        db.add(main)
+    annex = Branch(tenant_id=t.id, name="Gilgil annex")
+    db.add(annex)
+    db.flush()
+    for l in db.scalars(select(Learner).where(Learner.tenant_id == t.id)):
+        l.branch_id = annex.id if l.grade and l.grade.level == "pre_primary" else main.id
+    t.plan = "complete"
+    db.commit()
+
+    # ---- ElimuBora's own people: an admin and an agent who brought this school in
+    def platform_person(name: str, phone: str, role: str, **kw) -> PlatformUser:
+        u = db.scalar(select(User).where(User.phone == "254" + phone[1:]))
+        if u is None:
+            u = User(full_name=name, phone="254" + phone[1:], password_hash=hash_password("demo1234"))
+            db.add(u)
+            db.flush()
+        pu = db.scalar(select(PlatformUser).where(PlatformUser.user_id == u.id))
+        if pu is None:
+            pu = PlatformUser(user_id=u.id, role=role, **kw)
+            db.add(pu)
+            db.flush()
+        return pu
+
+    platform_person("ElimuBora Admin", "0700000099", "admin")
+    agent = platform_person("Kevin Agent", "0700000098", "agent", agent_code="KEVI001", commission_pct=12.5,
+                            county="Nakuru")
+    if db.scalar(select(AgentSchool.id).where(AgentSchool.tenant_id == t.id)) is None:
+        db.add(AgentSchool(agent_id=agent.id, tenant_id=t.id, signed_on=today - timedelta(days=60)))
+    for name, contact, est, status in (("Mwangaza Junior School", "Mr. Kimani", 420, "demo"),
+                                       ("Lake Road Academy", "Mrs. Auma", 260, "pilot"),
+                                       ("St. Bakhita Primary", "Sr. Lucy", 610, "prospect"),
+                                       ("Kijabe Hills School", "Mr. Rotich", 180, "lost")):
+        db.add(AgentLead(agent_id=agent.id, school_name=name, contact_name=contact, learners_estimate=est,
+                         status=status, county="Nakuru", phone=None,
+                         notes="Uses paper receipts; bursar keen on M-Pesa matching." if status == "demo" else None))
+    db.flush()
+    inv = platform.issue_invoice(db, t, today - timedelta(days=20))
+    if inv:
+        platform.mark_paid(db, inv, today - timedelta(days=5), "QK7XZ1PL2")
+    db.commit()
 
 
 def seed_phase3(db, t: Tenant) -> None:

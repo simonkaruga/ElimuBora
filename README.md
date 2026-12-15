@@ -48,6 +48,9 @@ API docs: http://localhost:8000/docs
 | Principal | Staff tab: `0700000003` / `demo1234` |
 | Teacher | Staff tab: `0700000004` / `demo1234` |
 | Parent | Parent tab: `0722000001`. The OTP code shows on screen while `ELIMU_DEBUG=true` |
+| Learner | Learner tab: school code `demo-academy`, the admission number `seed_demo` prints, PIN `123456` |
+| ElimuBora admin | `/platform`: `0700000099` / `demo1234` |
+| Sales agent | `/platform`: `0700000098` / `demo1234` (agent code `KEVI001`) |
 
 Or press **New school** on the login page to sign up a fresh school. It is seeded with a term calendar, grades, vote heads, subjects, CBE rubrics and KCSE grading.
 
@@ -58,7 +61,7 @@ createdb elimubora_test
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-The 39 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money.
+The 53 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money. Phase 4 tests cover learner PIN login and lockout, quiz marking (single, multi, true/false, short answers by value), the time limit with autosave, two simultaneous quiz starts, homework marking and the parent view, the parent assistant in English and Swahili (balance, M-Pesa prompt, choosing between children), WhatsApp webhook verification and signatures, inbound SMS, ask-the-data, early warnings, branches and the group view, subscription invoices, agent attribution and commission, and isolation between schools.
 
 ## What is built
 
@@ -84,6 +87,12 @@ The 39 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callba
 | Budgets and reports | Budget per vote head per term with billed, collected, spent and overspend flags; income and expenditure statement; balance sheet; term-close pack with checklist, trial balance and statements; closing a term locks the books up to its last day (the director can reopen the latest close) |
 | Bank reconciliation | Import bank or M-Pesa statements (CSV/Excel, letterhead skipped, duplicates skipped); automatic matching by amount and date; manual match; post bank charges straight from a statement line; reconciliation summary |
 | Operations | Transport routes, stops, vehicles (insurance and inspection alerts), seat limits, manifests and route-wide SMS, with the route or stop fee billed on the invoice; dormitories and bed allocation that switch boarding fees on and off; library catalogue, loans, overdue SMS and fines billed to fees; stores at weighted average cost with receipts on credit or cash, issues to vote heads and stock counts; pocket-money wallets with tuck-shop spending, daily limits and a parent view |
+| Learning (LMS) | Teachers set homework (optionally SMS parents), mark it online or from paper, and share notes, links and videos per grade, stream and subject. The quiz builder has single and multiple choice, true/false and short answers (several accepted answers, case-insensitive, numbers by value), with a time limit, close date, attempts and an answer review; results show each learner's best attempt and how many got each question right. Learners sign in with the school code, admission number and a 6-digit PIN (printable slips, locked after 5 wrong tries); answers autosave and the server enforces the clock. Parents see homework and quiz results |
+| Parent assistant | WhatsApp (Meta Cloud API webhook, signed) and inbound SMS. Understands English, Swahili and Sheng and menu numbers: balance, pay (sends the M-Pesa prompt, "elfu mbili" and "5k" understood), last receipt, results, attendance, homework, pocket money, term dates; asks which child when a parent has several. Staff can try it in Messages, which never sends a payment prompt; usage stats and a conversation log |
+| Insights | Ask the data in plain words ("Grade 7 below 40% in maths", "owe over KES 10,000 and not paid in 30 days", Swahili too), shown with what was understood; early warnings when two or more signs show at once (attendance, low or falling marks, unpaid fees) with the reasons; trends for collections, attendance, exam means, enrolment and online learning |
+| Group and branches | A director sees every school they run side by side (learners, collections, arrears, attendance) and opens any of them; branches per school with a per-branch breakdown and bulk assignment |
+| Onboarding | A checklist on the dashboard for new schools (profile, term, streams, fees, learners, parent phones, staff, paybill, first invoice, first payment) |
+| Plans and partners | Free (up to 100 learners, KES 0), Core (KES 35) and Complete (KES 60) per learner per term. A partner portal at `/platform` for ElimuBora: admins bill every school once a term, record payments, suspend or mark churn, and track paying schools and churn against the Phase 4 gate; agents keep a lead pipeline, sign schools up on their behalf, and earn 10-15% of a school's first-year payments. Schools can also enter an agent code (or open `/login?agent=CODE`) at signup. Schools see their plan and ElimuBora invoices under School setup |
 | Control | Roles (director, principal, deputy, bursar, teacher, staff, parent), per-school scoping on every query, audit log, full data export (ZIP of CSVs), multi-school switching, group view for directors |
 
 ## Not built yet
@@ -91,9 +100,9 @@ The 39 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callba
 These are from the master plan and are **not** in this codebase:
 
 - **Phase 3 gaps:** iTax/NSSF/SHA portal uploads are CSVs to upload by hand (no direct API filing); no bulk salary payment through M-Pesa B2C or bank APIs; parents cannot top up pocket money by M-Pesa yet (the bursar records deposits); no fixed-asset register or depreciation; transport has no live GPS or boarding-the-bus check-in.
-- **Phase 4:** LMS and online quizzes, reseller/agent portal.
+- **Phase 4 gaps:** the assistant and "ask the data" use rules, not a language model, so unusual wording gets the menu or a hint. WhatsApp replies are free text, so they only reach a parent inside Meta's 24-hour window (no approved templates yet). ElimuBora's own invoices are marked paid by hand (no paybill callback). There is no file upload for homework, no question bank or randomised quizzes, and agents are paid outside the system. The Free plan's 100-learner limit is my placeholder; the master plan does not set one.
 - **Timetable generator**, biometric devices, photo-to-marks.
-- **LLM features:** report comments and payment suggestions are rule-based (and work with no API key). The WhatsApp parent assistant and "ask the data" are not built.
+- **LLM features:** report comments, payment suggestions, the parent assistant and "ask the data" are rule-based and work with no API key.
 - **Native mobile app:** the frontend is an installable PWA that works offline. A React Native/Expo app with white-label branding is still to do.
 - **Background job queue (Redis):** invoicing, bulk SMS and report cards run inside the request. That is fine for a few hundred learners; move them to a worker before large schools.
 - **PostgreSQL row-level security:** tenant isolation is enforced in the application (every query is scoped and tested). Adding RLS policies is a planned extra layer.
@@ -106,8 +115,10 @@ These are from the master plan and are **not** in this codebase:
 2. Serve the API over HTTPS. Set `ELIMU_PUBLIC_BASE_URL` and a random `ELIMU_MPESA_CALLBACK_TOKEN` (Daraja callbacks are unsigned, so the token in the URL is the check).
 3. M-Pesa: set `ELIMU_MPESA_ENV=production` plus the consumer key, secret and passkey; enter the school's paybill under School setup and press *Register callback URLs*. Load the paybill statement daily from Payments › Import statement as a safety net.
 4. SMS: `ELIMU_SMS_PROVIDER=africastalking` with `ELIMU_AT_USERNAME`, `ELIMU_AT_API_KEY` and an approved sender ID. Point the delivery-report URL at `/api/messages/delivery-report` and the USSD callback at `/api/ussd`.
-5. KEMIS: the export follows a reasonable column order and the format rules are per-school settings (`settings.kemis`). Check both against the Ministry's current upload template before relying on them.
-6. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
+5. Parent assistant: for WhatsApp set `ELIMU_WHATSAPP_TOKEN`, `ELIMU_WHATSAPP_PHONE_NUMBER_ID`, `ELIMU_WHATSAPP_APP_SECRET` (signatures are then required) and a random `ELIMU_WHATSAPP_VERIFY_TOKEN`, and register `/api/whatsapp/webhook` in Meta. For SMS, point Africa's Talking incoming messages at `/api/sms/inbound?token=` plus a random `ELIMU_INBOUND_SMS_TOKEN`.
+6. Partner portal: create the first ElimuBora admin as a `platform_users` row (role `admin`) for an existing user; set `ELIMU_PLATFORM_PAYBILL` to ElimuBora's own paybill.
+7. KEMIS: the export follows a reasonable column order and the format rules are per-school settings (`settings.kemis`). Check both against the Ministry's current upload template before relying on them.
+8. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
 
 ## Layout
 
@@ -117,13 +128,16 @@ backend/app/
   models.py          ~40 tables; every school-owned row has tenant_id; money in integer cents
   deps.py            auth context, role checks, tenant-scoped lookups
   routers/           auth, setup, learners, finance, mpesa, parent, messages (+USSD),
-                     attendance, academics, compliance (KEMIS, capitation, bills), dashboard, export
+                     attendance, academics, compliance (KEMIS, capitation, bills), dashboard, export,
+                     hr, accounting, ops, lms (+ learner login), assistant (WhatsApp/SMS), insights
+                     (ask, warnings, trends, group, branches, onboarding), platform (plans, agents)
   services/          ledger, balances (allocation), invoicing, payments, matching, mpesa,
-                     messaging, kemis, academics, importer, defaults
+                     messaging, kemis, academics, importer, defaults, payroll, assistant
   seed_demo.py       demo school
 backend/tests/       end-to-end API tests against PostgreSQL
 frontend/src/
   api.ts             fetch client, offline cache, write outbox
-  pages/             one file per screen; Parent.tsx is the parent app
+  pages/             one file per screen; Parent.tsx is the parent app, LearnerApp.tsx the
+                     learner app, Platform.tsx the partner portal
   components/        UI kit, learner and payment forms
 ```

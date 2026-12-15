@@ -48,11 +48,19 @@ class SignupIn(BaseModel):
     phone: str
     email: str | None = None
     password: str = Field(min_length=8)
+    agent_code: str | None = Field(None, max_length=20)  # the ElimuBora agent who brought the school, if any
+    plan: str = Field("core", pattern="^(free|core|complete)$")
 
 
-@router.post("/signup")
-def signup(body: SignupIn, db: Session = Depends(get_db)):
-    """Self-serve onboarding: a new school with its director, calendar, grades, vote heads and rubrics."""
+def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Membership, Tenant]:
+    """A new school with its director, calendar, grades, vote heads and rubrics. Flushes; the caller commits.
+    agent: a PlatformUser to credit (agent-assisted signup) — else body.agent_code is looked up."""
+    from ..models import AgentLead, AgentSchool, PlatformUser
+    if agent is None and body.agent_code:
+        agent = db.scalar(select(PlatformUser).where(func.upper(PlatformUser.agent_code) == body.agent_code.strip()
+                                                     .upper(), PlatformUser.role == "agent", PlatformUser.is_active))
+        if agent is None:
+            raise HTTPException(422, "Unknown agent code; check it with your agent or leave it blank")
     phone = normalize_phone(body.phone)
     if not phone:
         raise HTTPException(422, "Enter a valid Kenyan phone number")
@@ -66,7 +74,7 @@ def signup(body: SignupIn, db: Session = Depends(get_db)):
         n += 1
         slug = f"{slug_base}-{n}"
     tenant = Tenant(name=body.school_name.strip(), slug=slug, kind=body.kind, county=body.county, phone=phone,
-                    email=email)
+                    email=email, plan=body.plan)
     db.add(tenant)
     db.flush()
     defaults.seed_school(db, tenant, body.levels)
@@ -79,7 +87,23 @@ def signup(body: SignupIn, db: Session = Depends(get_db)):
     m = Membership(user_id=user.id, tenant_id=tenant.id, role="director")
     db.add(m)
     db.flush()
-    audit(db, tenant.id, user.id, "school.created", "tenant", tenant.id, name=tenant.name)
+    audit(db, tenant.id, user.id, "school.created", "tenant", tenant.id, name=tenant.name,
+          agent=agent.agent_code if agent else None)
+    if agent is not None:
+        db.add(AgentSchool(agent_id=agent.id, tenant_id=tenant.id, signed_on=now().date()))
+        lead = db.scalar(select(AgentLead).where(AgentLead.agent_id == agent.id, AgentLead.tenant_id.is_(None),
+                                                 or_(AgentLead.phone == phone,
+                                                     func.lower(AgentLead.school_name) == tenant.name.lower())))
+        if lead:
+            lead.status, lead.tenant_id, lead.updated_at = "signed", tenant.id, now()
+        db.flush()
+    return user, m, tenant
+
+
+@router.post("/signup")
+def signup(body: SignupIn, db: Session = Depends(get_db)):
+    """Self-serve onboarding."""
+    user, m, _tenant = create_school(db, body)
     db.commit()
     db.refresh(m)
     return _session(user, [m])

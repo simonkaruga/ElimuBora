@@ -67,7 +67,7 @@ def get_ctx(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
             db: Session = Depends(get_db)) -> Ctx:
     payload = _payload(creds)
     user = _user(db, payload)
-    mid = payload.get("mid")
+    mid = payload.get("mid") if not payload.get("scope") else None
     membership = db.execute(
         select(Membership).where(Membership.id == mid, Membership.user_id == user.id, Membership.is_active)
     ).scalar_one_or_none() if mid else None

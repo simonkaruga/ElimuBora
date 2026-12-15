@@ -8,8 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import models  # noqa: F401  (register tables)
 from .config import get_settings
 from .db import Base, engine
-from .routers import (academics, accounting, attendance, auth, compliance, dashboard, export, finance, hr, learners,
-                      messages, mpesa, ops, parent, setup)
+from .routers import (academics, accounting, assistant, attendance, auth, compliance, dashboard, export, finance, hr,
+                      insights, learners, lms, messages, mpesa, ops, parent, platform, setup)
 from .services.ledger import PeriodClosed
 
 logging.basicConfig(level=logging.INFO)
@@ -32,7 +32,8 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
 
 for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
-          export.router, hr.router, accounting.router, ops.router):
+          export.router, hr.router, accounting.router, ops.router, lms.router, lms.auth_router, assistant.router,
+          insights.router, platform.router, platform.school_router):
     app.include_router(r)
 
 

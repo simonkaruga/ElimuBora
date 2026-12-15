@@ -5,13 +5,14 @@ import { dateTime, kes, label } from "../format";
 import { useLookups } from "../lookups";
 
 export default function Messages() {
-  const [tab, setTab] = useState<"compose" | "log" | "notices">("compose");
+  const [tab, setTab] = useState<"compose" | "log" | "notices" | "assistant">("compose");
   return (
     <Page title="Messages" sub="SMS and WhatsApp to parents, with the cost shown before you send">
-      <Tabs value={tab} onChange={setTab} tabs={[["compose", "Send a message"], ["notices", "Notices"], ["log", "Message log"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["compose", "Send a message"], ["notices", "Notices"], ["log", "Message log"], ["assistant", "Parent assistant"]]} />
       {tab === "compose" && <Compose />}
       {tab === "notices" && <Notices />}
       {tab === "log" && <Log />}
+      {tab === "assistant" && <Assistant />}
     </Page>
   );
 }
@@ -93,6 +94,63 @@ function Log() {
             <tr key={m.id}><td>{dateTime(m.created_at)}</td><td>{m.to}</td><td>{label(m.kind)}</td><td style={{ maxWidth: 420 }}>{m.body}</td><td><Status s={m.status} />{m.error && <div className="muted small">{m.error}</div>}</td><td className="num">{kes(m.cost_cents)}</td></tr>
           ))}</tbody>
         </table></div>
+      </Card>
+    </div>
+  );
+}
+
+/** Try the WhatsApp / SMS parent assistant as a parent would, and see how parents use it. */
+function Assistant() {
+  const { data: stats } = useApi("/assistant/stats");
+  const { data: log, reload } = useApi<Json[]>("/assistant/log?limit=40");
+  const [phone, setPhone] = useState("");
+  const [text, setText] = useState("");
+  const [chat, setChat] = useState<{ dir: "in" | "out"; text: string; intent?: string }[]>([]);
+  const { busy, run } = useAction();
+  const send = (t = text) => {
+    if (!t.trim()) return;
+    setChat((c) => [...c, { dir: "in", text: t }]);
+    setText("");
+    run(() => api("/assistant/try", { body: { phone, text: t } })).then((r) => {
+      if (r) { setChat((c) => [...c, { dir: "out", text: r.reply, intent: r.intent }]); reload(); }
+    });
+  };
+  const intents = stats ? Object.entries(stats.by_intent as Record<string, number>).sort((a, b) => b[1] - a[1]) : [];
+  return (
+    <div className="stack">
+      <Alert tone="info">Parents can text the school's WhatsApp number or SMS shortcode in English, Swahili or Sheng: "balance", "nilipe 2000", "matokeo", "homework". The assistant answers from your live records and can send an M-Pesa prompt. {stats && !stats.whatsapp_live && "WhatsApp is not connected yet: set ELIMU_WHATSAPP_TOKEN and point Meta's webhook at /api/whatsapp/webhook."}</Alert>
+      <div className="grid g2">
+        <Card title="Try it as a parent">
+          <div className="stack tight">
+            <Field label="Parent's phone (must be on file for a learner here)"><input inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0722 000 001" /></Field>
+            <div className="chat">
+              {chat.length === 0 && <div className="muted small" style={{ textAlign: "center" }}>Say "hi" to start. Nothing is sent and no M-Pesa prompt goes out from here.</div>}
+              {chat.map((m, i) => <div key={i} className={`msg ${m.dir}`}>{m.text}{m.intent && <div className="meta">{label(m.intent)}</div>}</div>)}
+            </div>
+            <form className="row" onSubmit={(e) => { e.preventDefault(); send(); }}>
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" disabled={!phone} />
+              <button className="btn primary" disabled={busy || !phone || !text.trim()}>Send</button>
+            </form>
+            <div className="row wrap">{["Hi", "balance", "salio", "pay 2000", "matokeo", "homework", "attendance"].map((x) => <button key={x} className="btn sm" disabled={!phone || busy} onClick={() => send(x)}>{x}</button>)}</div>
+          </div>
+        </Card>
+        <div className="stack">
+          {stats && <div className="grid g2">
+            <Stat k={`Messages, last ${stats.days} days`} v={stats.messages} />
+            <Stat k="Parents who used it" v={stats.parents} />
+          </div>}
+          <Card title="What parents ask">
+            {intents.length === 0 ? <Empty>No conversations yet.</Empty> : intents.map(([k, n]) => (
+              <div key={k} className="spread small" style={{ padding: "4px 0" }}><span>{label(k)}</span><strong>{n}</strong></div>
+            ))}
+          </Card>
+        </div>
+      </div>
+      <Card pad={false} title="Recent conversations">
+        {!log ? <Loading /> : log.length === 0 ? <Empty>None yet.</Empty> : (
+          <table><thead><tr><th>When</th><th>Phone</th><th>Channel</th><th>Parent said</th><th>Reply</th></tr></thead>
+            <tbody>{log.map((l) => <tr key={l.id}><td className="small">{dateTime(l.at)}</td><td>{l.phone}</td><td><Status s={l.channel} /></td><td>{l.text_in}</td><td className="small" style={{ maxWidth: 380, whiteSpace: "pre-wrap" }}>{l.text_out}</td></tr>)}</tbody></table>
+        )}
       </Card>
     </div>
   );

@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 import { StkPush } from "../components/PaymentForms";
 import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
 import { date, dateTime, kes } from "../format";
+import { HomeworkList, QuizList } from "./LearnerApp";
 import { ReportCardView } from "./ReportCards";
 
 export default function ParentApp() {
@@ -54,7 +55,8 @@ export default function ParentApp() {
 }
 
 function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; onPay: () => void }) {
-  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet">("fees");
+  const [tab, setTab] = useState<"fees" | "results" | "attendance" | "wallet" | "learning">("fees");
+  const [learning, setLearning] = useState<Json | null>(null);
   const [wallet, setWallet] = useState<Json | null>(null);
   const [st, setSt] = useState<Json | null>(null);
   const [cards, setCards] = useState<Json[] | null>(null);
@@ -64,12 +66,14 @@ function ChildView({ child, onBack, onPay }: { child: Json; onBack: () => void; 
     cachedGet(`/parent/children/${child.id}/report-cards`).then((r) => setCards(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/attendance`).then((r) => setAtt(r.data)).catch(() => undefined);
     cachedGet(`/parent/children/${child.id}/wallet`).then((r) => setWallet(r.data)).catch(() => undefined);
+    cachedGet(`/lms/child/${child.id}`).then((r) => setLearning(r.data)).catch(() => undefined);
   }, [child.id]);
   return (
     <div className="stack">
       <div className="spread"><button className="btn sm" onClick={onBack}>← Back</button>{child.balance_cents > 0 && <button className="btn primary sm" onClick={onPay}>Pay</button>}</div>
       <Card><strong style={{ fontSize: 16 }}>{child.name}</strong><div className="muted small">{child.grade} {child.stream}</div></Card>
-      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["attendance", "Attendance"], ["wallet", "Pocket money"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["fees", "Fees"], ["results", "Report cards"], ["learning", "Homework"], ["attendance", "Attendance"], ["wallet", "Pocket money"]]} />
+      {tab === "learning" && (learning ? <div className="stack"><HomeworkList items={learning.homework} readOnly />{learning.quizzes.length > 0 && <><strong>Quizzes</strong><QuizList items={learning.quizzes} /></>}</div> : <Empty>Loading…</Empty>)}
       {tab === "fees" && (st ? (
         <Card pad={false}>
           <table><tbody>{[...st.entries].reverse().map((e: Json) => (

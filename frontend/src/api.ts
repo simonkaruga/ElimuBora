@@ -1,6 +1,11 @@
 export type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const TOKEN_KEY = "eb_token";
+export const PLATFORM_KEY = "eb_platform_token";
+
+/** Calls for ElimuBora's partner portal (admins and agents), with its own token. */
+export const papi = <T = Json>(path: string, opts: { method?: string; body?: Json } = {}) =>
+  api<T>(`/platform${path}`, { ...opts, token: localStorage.getItem(PLATFORM_KEY) || "" });
 
 export const session = {
   get token() {
@@ -39,7 +44,10 @@ export async function api<T = Json>(path: string, opts: { method?: string; body?
     body = JSON.stringify(opts.body);
   }
   const res = await fetch(`/api${path}`, { method: opts.method || (body ? "POST" : "GET"), headers, body });
-  if (res.status === 401 && path !== "/auth/login") {
+  if (res.status === 401 && path.startsWith("/platform/") && path !== "/platform/login") {
+    localStorage.removeItem(PLATFORM_KEY); // the partner portal has its own session
+    if (location.pathname !== "/platform") location.href = "/platform";
+  } else if (res.status === 401 && !["/auth/login", "/auth/learner-login", "/platform/login"].includes(path)) {
     session.clear();
     if (!location.pathname.startsWith("/login")) location.href = "/login";
   }
