@@ -36,6 +36,7 @@ import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
 import Library from "./pages/Library";
+import { GuideList, GuidePage } from "./pages/Guides";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import Messages from "./pages/Messages";
@@ -321,6 +322,8 @@ export default function App() {
       <Route path="/platform/*" element={<Platform />} />
       <Route path="/apply/:slug" element={<Apply />} />
       <Route path="/s/:slug" element={<SchoolSite />} />
+      <Route path="/guides" element={<GuideList />} />
+      <Route path="/guides/:slug" element={<GuidePage />} />
       <Route path="/privacy" element={<Privacy />} />
       <Route path="/terms" element={<Terms />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />

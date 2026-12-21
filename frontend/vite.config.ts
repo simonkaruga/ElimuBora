@@ -12,7 +12,7 @@ export default defineConfig({
     proxy: {
       "/api": { target: process.env.VITE_API_URL || "http://localhost:8000", changeOrigin: true },
       // made by the API, which knows the site's address and which school websites are published
-      "^/(robots\\.txt|sitemap\\.xml)$": { target: process.env.VITE_API_URL || "http://localhost:8000", changeOrigin: true,
+      "^/(robots\\.txt|sitemap\\.xml|llms\\.txt)$": { target: process.env.VITE_API_URL || "http://localhost:8000", changeOrigin: true,
         rewrite: (p: string) => `/api/public${p}` },
     },
   },

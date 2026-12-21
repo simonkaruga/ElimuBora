@@ -106,23 +106,72 @@ def demo_request(body: DemoIn, request: Request, tasks: BackgroundTasks, db: Ses
 
 # ------------------------------------------------------------------------------------- search engines
 
+# The guides written into the website at build time (frontend/src/content/guides.ts): a test keeps the lists equal.
+GUIDES = {
+    "match-mpesa-school-fees": "How to match M-Pesa school fee payments to learners automatically",
+    "cbe-report-cards": "CBE report cards: rubrics, performance levels and comments made simple",
+    "kemis-ready-records": "Keeping learner records ready for KEMIS and capitation",
+    "school-payroll-kenya": "School payroll in Kenya: PAYE, NSSF, SHIF and the housing levy",
+    "move-school-from-excel": "Moving a school from Excel to a school management system",
+}
+
+# Named so that none is shut out by a default somewhere: search engines, and the AI assistants' own readers.
+READERS = ["Googlebot", "Bingbot", "GPTBot", "OAI-SearchBot", "ChatGPT-User", "PerplexityBot", "Perplexity-User",
+           "ClaudeBot", "Claude-User", "Claude-SearchBot", "Google-Extended", "Applebot", "Applebot-Extended"]
+PUBLIC = ["/$", "/landing/", "/guides", "/s/", "/apply/", "/privacy", "/terms", "/llms.txt"]
+PRIVATE = ["/api/", "/platform", "/login", "/parent"]
+
+
 def _base() -> str:
     return get_settings().public_base_url.rstrip("/")
 
 
 @router.get("/robots.txt", response_class=PlainTextResponse)
 def robots():
-    return PlainTextResponse("\n".join([
-        "User-agent: *", "Allow: /$", "Allow: /landing/", "Allow: /s/", "Allow: /apply/", "Allow: /privacy",
-        "Allow: /terms", "Disallow: /api/", "Disallow: /platform", "Disallow: /login", "Disallow: /parent", "",
-        f"Sitemap: {_base()}/sitemap.xml", ""]), headers={"Cache-Control": "public, max-age=3600"})
+    rules = [f"Allow: {p}" for p in PUBLIC] + [f"Disallow: {p}" for p in PRIVATE]
+    lines = []
+    for agent in [*READERS, "*"]:
+        lines += [f"User-agent: {agent}", *rules, ""]
+    lines += [f"Sitemap: {_base()}/sitemap.xml", ""]
+    return PlainTextResponse("\n".join(lines), headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/llms.txt", response_class=PlainTextResponse)
+def llms():
+    """A plain summary for AI assistants (llmstxt.org): what ElimuBora is, who runs it, and where the facts are."""
+    b = _base()
+    guides = "\n".join(f"- [{t}]({b}/guides/{s})" for s, t in GUIDES.items())
+    return PlainTextResponse(f"""# ElimuBora
+
+> ElimuBora is a school management system for Kenyan schools, built and run by Avinaya Solutions Ltd (Kenya).
+> It matches M-Pesa paybill and till payments to each learner's fee statement and sends SMS receipts, keeps CBE
+> (CBC) and 8-4-4 assessment and report cards, runs staff payroll with PAYE, NSSF, SHIF and the housing levy,
+> keeps learner records ready for KEMIS and tracks capitation, and gives parents a phone app and a USSD balance check.
+
+- Who it is for: private and public pre-primary, primary, junior and senior schools in Kenya.
+- Pricing: per learner per term. Free plan (KES 0), Core (KES 35), Complete (KES 60). Every school starts with
+  30 days of every feature. No set-up fee. Details: {b}/#pricing
+- Data: each school's records are kept apart inside the database itself; a school can download all its data at
+  any time. Personal data is handled under Kenya's Data Protection Act, 2019. Privacy policy: {b}/privacy
+- Contact: Avinaya Solutions Ltd, +254 797 033 513 (calls and WhatsApp). Ask for a demo: {b}/#demo
+
+## Guides
+
+{guides}
+
+## Pages
+
+- [Home: features and pricing]({b}/)
+- [All guides]({b}/guides)
+- [Terms of service]({b}/terms)
+""", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/sitemap.xml")
 def sitemap(db: Session = Depends(get_db)):
     """The home page, the legal pages and every school website that its head has published."""
     base = _base()
-    paths = ["/", "/privacy", "/terms"]
+    paths = ["/", "/guides", *(f"/guides/{slug}" for slug in GUIDES), "/privacy", "/terms"]
     for slug, settings in db.execute(select(Tenant.slug, Tenant.settings).order_by(Tenant.id)):
         s = settings or {}
         if (s.get("website") or {}).get("published") and not s.get("suspended"):
