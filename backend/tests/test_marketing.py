@@ -112,3 +112,46 @@ def test_search_engines_see_published_school_websites_only(client, school):
     assert f"/s/{slug}</loc>" in xml.text and "<loc>http" in xml.text
     robots = client.get("/api/public/robots.txt").text
     assert "Disallow: /api/" in robots and "Sitemap: " in robots and "/sitemap.xml" in robots
+
+
+def test_ai_assistants_and_search_engines_are_welcome_on_public_pages_only(client):
+    robots = client.get("/api/public/robots.txt").text
+    for bot in ("GPTBot", "OAI-SearchBot", "PerplexityBot", "ClaudeBot", "Google-Extended", "Googlebot"):
+        assert f"User-agent: {bot}\nAllow: /$" in robots, bot
+    assert robots.count("Disallow: /api/") == robots.count("User-agent:")  # private everywhere
+    assert "Allow: /guides" in robots
+    llms = client.get("/api/public/llms.txt")
+    assert llms.status_code == 200 and llms.text.startswith("# ElimuBora")
+    assert "Avinaya Solutions Ltd" in llms.text and "/guides/match-mpesa-school-fees" in llms.text
+    xml = client.get("/api/public/sitemap.xml").text
+    assert "/guides/school-payroll-kenya</loc>" in xml and "/guides</loc>" in xml
+
+
+def test_the_guide_list_matches_the_website(client):
+    """The sitemap and llms.txt name the guides the website builds; adding one on either side must add it to both."""
+    import pathlib
+    import re
+
+    from app.routers.marketing import GUIDES
+    src = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src" / "content" / "guides.ts"
+    if not src.exists():  # the backend image alone has no frontend
+        return
+    text = src.read_text()
+    assert set(re.findall(r'slug: "([a-z0-9-]+)"', text)) == set(GUIDES)
+    for slug, title in GUIDES.items():
+        assert f'title: "{title}"' in text, slug
+
+
+def test_a_school_website_reads_as_plain_html_for_search_and_previews(client, school):
+    me = school.get("/api/auth/me")["active"]
+    with SessionLocal() as db:
+        slug = db.get(Tenant, me["tenant_id"]).slug
+    assert client.get(f"/api/public/schools/{slug}/page").status_code == 404  # not published yet
+    school.put("/api/site/website", {"published": True, "motto": "Bidii <na> Heshima",
+                                     "about": "A day school in Nakuru.\nWe teach <b>well</b>.", "highlights": ["Clubs & games"]})
+    r = client.get(f"/api/public/schools/{slug}/page")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    html = r.text
+    assert "<h1>" in html and "A day school in Nakuru." in html and "Clubs &amp; games" in html
+    assert "<b>well</b>" not in html and "&lt;b&gt;well&lt;/b&gt;" in html  # what the school typed is never markup
+    assert '"@type": "School"' in html and f'/s/{slug}"' in html and 'rel="canonical"' in html

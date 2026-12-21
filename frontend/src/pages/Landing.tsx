@@ -138,7 +138,7 @@ const WA = (msg: string) => `https://wa.me/${PHONE.replace("+", "")}?text=${enco
 const DEMO_MSG = "Hello Avinaya, I would like a demo of ElimuBora for our school.\nSchool name: \nNumber of learners: \nCounty: ";
 const AGENT_MSG = "Hello Avinaya, I would like to become an ElimuBora agent.\nMy name: \nCounty: ";
 
-const FAQ: [string, string][] = [
+export const FAQ: [string, string][] = [
   ["Who owns the school's data?", "The school does. Each school's records are kept apart inside the database itself, not only by the app, and a school administrator can download everything as one file at any time, whether or not the school stays with us."],
   ["How is the data protected?", "Staff sign in with their own accounts and see only what their role allows. Two-step sign-in is available for every account, every change to money and marks is written to an activity log, the database is backed up every night, and all traffic is encrypted. We handle personal data under Kenya's Data Protection Act, 2019."],
   ["Does it work when the internet goes down?", "Teachers can take the register and enter marks on their phone without a signal; the work is saved on the phone and sent when the connection comes back."],
@@ -288,6 +288,10 @@ function Demo({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
 
 export default function Landing() {
   const [mode, setMode] = useState<Mode>("school");
+  useEffect(() => { // arriving from another page at /#demo or /#pricing: the section exists only now
+    const id = location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, []);
   const toDemo = (m: Mode) => (e: { preventDefault: () => void }) => {
     e.preventDefault();
     setMode(m);
@@ -302,7 +306,7 @@ export default function Landing() {
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <Link to="/" className="lp-logo"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</Link>
-          <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a><a href="#questions">Questions</a></nav>
+          <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a><Link to="/guides">Guides</Link><a href="#questions">Questions</a></nav>
           <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><a href="#demo" onClick={toDemo("school")} className="btn ghost lp-nav-demo">Book a demo</a><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
         </div>
       </header>
@@ -406,7 +410,7 @@ export default function Landing() {
             <strong>ElimuBora</strong> is built and run by {LEGAL_NAME}, Kenya.
             <div className="lp-foot-contact"><a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a><a href={WA("Hello Avinaya, I have a question about ElimuBora.")} target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
           </div>
-          <span><a href="#demo" onClick={toDemo("agent")}>Become an agent</a><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
+          <span><Link to="/guides">Guides</Link><a href="#demo" onClick={toDemo("agent")}>Become an agent</a><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
         </div>
       </footer>
     </div>

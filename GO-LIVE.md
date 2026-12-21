@@ -142,6 +142,24 @@ Backups section). Then restore one backup to a spare machine once, to prove it w
 - [ ] Load test on the real server: `python deploy/loadtest.py --base https://… --users 100` (against a test
       copy, never during school hours)
 
+## Being found on Google and by AI assistants
+
+The home page, the guides (`/guides`) and the legal pages are written out as real HTML when the site is built.
+Each published school website is served as plain HTML to search engines, AI assistants and link previews. For
+the addresses in them to be right:
+
+- [ ] Build with `VITE_SITE_URL=https://your-domain` and set `ELIMU_PUBLIC_BASE_URL` to the same address
+- [ ] Open `https://your-domain/robots.txt`, `/sitemap.xml` and `/llms.txt` and check the addresses in them
+- [ ] If Cloudflare or another firewall sits in front, make sure it does not block AI crawlers (GPTBot,
+      OAI-SearchBot, PerplexityBot, ClaudeBot): some turn this on by default
+- [ ] Google Search Console: add the domain and submit `https://your-domain/sitemap.xml`
+- [ ] Bing Webmaster Tools: the same (Bing's index also feeds several AI assistants)
+- [ ] Google Business Profile for Avinaya Solutions Ltd, with the same name, phone and one-line description
+- [ ] Once a month, ask ChatGPT, Gemini and Perplexity the questions a school director would ask, and note
+      whether ElimuBora is named and which sites they cite
+- [ ] When a rate in a guide changes (PAYE, NSSF, SHIF, the housing levy), update the guide and its `updated` date
+      in `frontend/src/content/guides.ts`
+
 ## The first school
 
 Open it from the Partner portal (Schools › Open a school), give the director the one-time password by phone, and

@@ -1,5 +1,6 @@
 """The school's brand (logo and colour) and its free public website: about, highlights, contacts, news and a link
 to apply online. The website is off until the head publishes it."""
+import json
 import re
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -225,6 +226,56 @@ def school_site(slug: str, db: Session = Depends(get_db)):
             "highlights": w["highlights"], "brand_colour": (t.settings or {}).get("brand_colour"),
             "logo": logo_url(db, t), "cover": cover_url(db, t), "admissions_open": admission_settings(t)["open"],
             "posts": [{"id": p.id, "title": p.title, "body": p.body, "created_at": p.created_at} for p in posts]}
+
+
+@public.get("/{slug}/page")
+def school_page(slug: str, db: Session = Depends(get_db)):
+    """The school's published website as plain HTML, for search engines, AI assistants and link previews
+    (WhatsApp, Facebook), which do not run the app. nginx sends only those readers here; the words are the same."""
+    from html import escape
+
+    from .marketing import _base
+    data = school_site(slug, db)
+    base = _base()
+    url = f"{base}/s/{data['slug']}"
+    e = lambda v: escape(str(v or ""), quote=True)  # noqa: E731
+    place = f" in {data['county']} County" if data.get("county") else ", Kenya"
+    about = " ".join((data["about"] or "").split())
+    description = (about[:157] + "…") if len(about) > 158 else (about or f"{data['name']}, a school{place}.")
+    picture = data.get("cover") or data.get("logo")
+    ld = {"@context": "https://schema.org", "@type": "School", "name": data["name"], "url": url,
+          "description": description, "address": {"@type": "PostalAddress", "addressRegion": data.get("county") or None,
+                                                  "streetAddress": data.get("address") or None, "addressCountry": "KE"}}
+    if data.get("phone"):
+        ld["telephone"] = "+" + data["phone"]
+    if data.get("email"):
+        ld["email"] = data["email"]
+    if picture:
+        ld["image"] = base + picture
+    ld_json = json.dumps(ld, ensure_ascii=False).replace("<", "\\u003c")
+    paras = "".join(f"<p>{e(x.strip())}</p>" for x in (data["about"] or "").split("\n") if x.strip())
+    highlights = "".join(f"<li>{e(h)}</li>" for h in data["highlights"])
+    posts = "".join(f"<article><h3>{e(p['title'])}</h3><p>{e(p['body'])}</p></article>" for p in data["posts"])
+    contact = "".join(f"<li>{label}: {e(v)}</li>" for label, v in (("Phone", "+" + data["phone"] if data.get("phone") else None),
+                      ("Email", data.get("email")), ("Address", data.get("address")), ("County", data.get("county"))) if v)
+    apply = f'<p><a href="{e(base)}/apply/{e(data["slug"])}">Apply online for a place</a></p>' if data["admissions_open"] else ""
+    image = f'<meta property="og:image" content="{e(base + picture)}" />' if picture else ""
+    html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{e(data['name'])}{e(place)}</title>
+<meta name="description" content="{e(description)}" />
+<link rel="canonical" href="{e(url)}" />
+<meta property="og:type" content="website" /><meta property="og:title" content="{e(data['name'])}" />
+<meta property="og:description" content="{e(description)}" /><meta property="og:url" content="{e(url)}" />{image}
+<script type="application/ld+json">{ld_json}</script>
+</head><body><main>
+<h1>{e(data['name'])}</h1>{f"<p><em>{e(data['motto'])}</em></p>" if data['motto'] else ""}
+<section><h2>About the school</h2>{paras}</section>
+{f"<section><h2>Highlights</h2><ul>{highlights}</ul></section>" if highlights else ""}
+{f"<section><h2>News</h2>{posts}</section>" if posts else ""}
+<section><h2>Contact</h2><ul>{contact}</ul>{apply}</section>
+</main><footer><p>Free school website by <a href="{e(base)}/">ElimuBora</a>, school management for Kenya.</p></footer></body></html>"""
+    return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
 def _public_image(row) -> Response:

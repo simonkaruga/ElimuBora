@@ -15,7 +15,7 @@ export default function SchoolSite() {
     if (!s) return;
     if (root.current) applyBrand(s.brand_colour, root.current);
     const was = document.title;
-    document.title = s.name;
+    document.title = s.county ? `${s.name} in ${s.county} County` : s.name;
     return () => { document.title = was; };
   }, [s]);
   if (missing) return (
