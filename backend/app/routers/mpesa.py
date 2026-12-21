@@ -1,6 +1,5 @@
 import logging
 
-import hmac
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -8,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..security import secret_matches
 from ..db import get_db
 from ..deps import FINANCE, Ctx, require
 from ..models import Learner, StkRequest
@@ -18,7 +18,7 @@ log = logging.getLogger("elimubora.mpesa")
 
 
 def _check_token(token: str | None):
-    if not hmac.compare_digest((token or "").encode(), get_settings().mpesa_callback_token.encode()):
+    if not secret_matches(token, get_settings().mpesa_callback_token):
         raise HTTPException(403, "Bad callback token")
 
 

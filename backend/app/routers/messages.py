@@ -1,4 +1,3 @@
-import hmac
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query
 from fastapi.responses import PlainTextResponse
@@ -7,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..security import secret_matches
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import Guardian, Learner, LearnerGuardian, Message, Notice, Tenant
@@ -89,7 +89,7 @@ def list_messages(kind: str | None = None, status: str | None = None, limit: int
 
 def _from_gateway(token: str = Query("")) -> None:
     """Africa's Talking does not sign its callbacks, so their addresses carry a secret only it was given."""
-    if not hmac.compare_digest(token.encode(), get_settings().inbound_sms_token.encode()):
+    if not secret_matches(token, get_settings().inbound_sms_token):
         raise HTTPException(403, "Bad token")
 
 

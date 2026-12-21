@@ -1,7 +1,7 @@
 import re
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -124,8 +124,12 @@ def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Member
 
 
 @router.post("/signup")
-def signup(body: SignupIn, db: Session = Depends(get_db)):
-    """Self-serve onboarding."""
+def signup(body: SignupIn, request: Request, db: Session = Depends(get_db)):
+    """Self-serve onboarding. A few new schools per address in 15 minutes (ELIMU_SIGNUP_LIMIT), so a script
+    cannot fill the platform with made-up schools."""
+    key = f"signup-ip:{request.client.host if request.client else '-'}"
+    throttle.check(key)
+    throttle.fail(key, get_settings().signup_limit)  # every attempt counts: past the limit the address waits
     user, m, _tenant = create_school(db, body)
     db.commit()
     db.refresh(m)

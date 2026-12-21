@@ -15,8 +15,9 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import Ctx, _payload, _user, bearer, mfa_enabled, require
 from ..models import (AgentCommission, AgentLead, AgentSchool, Learner, PlatformInvoice, PlatformPayment, PlatformStkRequest,
-                      ErrorEvent, PlatformUser, Tenant, User)
-from ..security import hash_password, make_token, verify_password
+                      ErrorEvent, PlatformUser, Tenant, User, UserMfa)
+from ..security import (hash_password, hash_recovery, make_token, new_recovery_codes, new_totp_secret, otpauth_uri,
+                        totp_match, verify_password)
 from ..services import billing, mpesa, system, throttle
 from ..services.billing import COMMISSION_DAYS, PLANS, active_learners
 from ..util import audit, kes, normalize_phone, now
@@ -29,7 +30,14 @@ school_router = APIRouter(prefix="/api/subscription", tags=["platform"])
 
 # ----------------------------------------------------------------------------------------------- auth
 
-def platform_user(*roles: str):
+def needs_mfa(db: Session, user: User, pu: PlatformUser) -> bool:
+    """An admin who must still turn on two-step sign-in before the portal opens."""
+    s = get_settings()
+    return pu.role == "admin" and s.platform_admin_mfa and not s.debug and not mfa_enabled(db, user.id)
+
+
+def platform_user(*roles: str, setup: bool = False):
+    """setup=True: also for an admin who has not turned on two-step sign-in yet (the set-up screen only)."""
     def dep(creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)):
         payload = _payload(creds)
         if payload.get("scope") != "platform":
@@ -38,6 +46,8 @@ def platform_user(*roles: str):
         pu = db.scalar(select(PlatformUser).where(PlatformUser.user_id == user.id, PlatformUser.is_active))
         if pu is None or (roles and pu.role not in roles):
             raise HTTPException(403, "Not allowed")
+        if not setup and needs_mfa(db, user, pu):
+            raise HTTPException(403, "Turn on two-step sign-in to use the partner portal")
         return db, user, pu
     return dep
 
@@ -48,9 +58,10 @@ class LoginIn(BaseModel):
     code: str | None = Field(None, max_length=20)  # when the account has two-step sign-in on
 
 
-def _me(user: User, pu: PlatformUser) -> dict:
+def _me(db: Session, user: User, pu: PlatformUser) -> dict:
     return {"id": pu.id, "user_id": user.id, "full_name": user.full_name, "phone": user.phone, "role": pu.role,
-            "agent_code": pu.agent_code, "commission_pct": pu.commission_pct, "county": pu.county}
+            "agent_code": pu.agent_code, "commission_pct": pu.commission_pct, "county": pu.county,
+            "mfa": mfa_enabled(db, user.id), "mfa_required": needs_mfa(db, user, pu)}
 
 
 @router.post("/login")
@@ -76,13 +87,64 @@ def login(body: LoginIn, db: Session = Depends(get_db)):
     throttle.clear(key)
     if user.password_tenant_id is not None:  # a school chose this password, not this person
         raise HTTPException(403, "Use “Forgot password” on the school sign-in page to choose your own password first")
-    return {"token": make_token(user, None, timedelta(hours=12), scope="platform"), "me": _me(user, pu)}
+    return {"token": make_token(user, None, timedelta(hours=12), scope="platform"), "me": _me(db, user, pu)}
 
 
 @router.get("/me")
-def me(who=Depends(platform_user())):
-    _db, user, pu = who
-    return _me(user, pu)
+def me(who=Depends(platform_user(setup=True))):
+    db, user, pu = who
+    return _me(db, user, pu)
+
+
+class MfaSetupIn(BaseModel):
+    password: str
+
+
+class MfaCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+
+@router.post("/mfa/setup")
+def mfa_setup(body: MfaSetupIn, who=Depends(platform_user(setup=True))):
+    """Start two-step sign-in for a portal account: the key for the authenticator app. Asks for the password again."""
+    db, user, _pu = who
+    key = f"platform-mfa:{user.id}"
+    throttle.check(key)
+    if not verify_password(body.password, user.password_hash):
+        throttle.fail(key)
+        raise HTTPException(400, "Wrong password")
+    mfa = db.scalar(select(UserMfa).where(UserMfa.user_id == user.id).with_for_update())
+    if mfa and mfa.enabled_at:
+        raise HTTPException(409, "Two-step sign-in is already on")
+    if mfa is None:
+        mfa = UserMfa(user_id=user.id, secret="", recovery_hashes=[])
+        db.add(mfa)
+    mfa.secret, mfa.last_step = new_totp_secret(), 0
+    db.commit()
+    return {"secret": mfa.secret, "otpauth_uri": otpauth_uri(mfa.secret, user.phone or user.email or str(user.id))}
+
+
+@router.post("/mfa/enable")
+def mfa_enable(body: MfaCodeIn, who=Depends(platform_user(setup=True))):
+    db, user, pu = who
+    key = f"platform-mfa:{user.id}"
+    throttle.check(key)
+    mfa = db.scalar(select(UserMfa).where(UserMfa.user_id == user.id).with_for_update())
+    if mfa is None or not mfa.secret:
+        raise HTTPException(409, "Start the set-up first")
+    if mfa.enabled_at:
+        raise HTTPException(409, "Two-step sign-in is already on")
+    step = totp_match(mfa.secret, body.code, mfa.last_step)
+    if step is None:
+        db.rollback()
+        throttle.fail(key)
+        raise HTTPException(422, "That code does not match. Check the phone's time is set automatically.")
+    throttle.clear(key)
+    codes = new_recovery_codes()
+    mfa.enabled_at, mfa.last_step = now(), step
+    mfa.recovery_hashes = [hash_recovery(user.id, c) for c in codes]
+    db.commit()
+    return {"recovery_codes": codes, "me": _me(db, user, pu)}
 
 
 # ----------------------------------------------------------------------------------------------- billing
@@ -348,7 +410,7 @@ def list_agents(who=Depends(platform_user("admin"))):
         paid = db.scalar(select(func.coalesce(func.sum(AgentCommission.amount_cents), 0)).where(
             AgentCommission.agent_id == pu.id, AgentCommission.status == "paid")) or 0
         leads = db.scalar(select(func.count()).where(AgentLead.agent_id == pu.id)) or 0
-        out.append({**_me(u, pu), "is_active": pu.is_active, "schools": int(schools_n), "leads": int(leads),
+        out.append({**_me(db, u, pu), "is_active": pu.is_active, "schools": int(schools_n), "leads": int(leads),
                     "due_cents": int(due), "paid_cents": int(paid)})
     return out
 
@@ -376,7 +438,7 @@ def add_agent(body: AgentIn, who=Depends(platform_user("admin"))):
                       county=body.county)
     db.add(pu)
     db.commit()
-    return _me(user, pu)
+    return _me(db, user, pu)
 
 
 class AgentPatch(BaseModel):

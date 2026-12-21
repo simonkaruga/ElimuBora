@@ -25,6 +25,8 @@ HTTP_BIND=127.0.0.1
 HTTP_PORT=8088
 # For "docker compose --profile https up -d": the domain name pointing at this server
 SITE_ADDRESS=localhost
+# The public address of the site, e.g. https://www.your-domain.co.ke: used for Google results and WhatsApp link previews
+SITE_URL=
 WEB_CONCURRENCY=2
 EOF
 echo "Wrote .env"; fi

@@ -52,6 +52,15 @@ def hash_otp(phone: str, code: str) -> str:
 TOTP_STEP = 30
 
 
+def secret_matches(given: str | None, configured: str | None) -> bool:
+    """Constant-time check of a shared secret from a callback address. An unset or short configured secret
+    matches nothing, so a forgotten setting fails closed instead of opening the callback to anyone."""
+    configured = configured or ""
+    if len(configured) < 12:
+        return False
+    return hmac.compare_digest((given or "").encode(), configured.encode())
+
+
 def new_totp_secret() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
 

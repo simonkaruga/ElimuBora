@@ -126,6 +126,22 @@ function PaybillFeed() {
   );
 }
 
+/** Avinaya builds and runs ElimuBora. One number for sales, demos and support. */
+const COMPANY = "Avinaya";
+const PHONE = "+254797033513";
+const PHONE_SHOWN = "0797 033 513";
+const WA = (msg: string) => `https://wa.me/${PHONE.replace("+", "")}?text=${encodeURIComponent(msg)}`;
+const DEMO_MSG = "Hello Avinaya, I would like a demo of ElimuBora for our school.\nSchool name: \nNumber of learners: \nCounty: ";
+
+const FAQ: [string, string][] = [
+  ["Who owns the school's data?", "The school does. Each school's records are kept apart inside the database itself, not only by the app, and a school administrator can download everything as one file at any time, whether or not the school stays with us."],
+  ["How is the data protected?", "Staff sign in with their own accounts and see only what their role allows. Two-step sign-in is available for every account, every change to money and marks is written to an activity log, the database is backed up every night, and all traffic is encrypted. We handle personal data under Kenya's Data Protection Act, 2019."],
+  ["Does it work when the internet goes down?", "Teachers can take the register and enter marks on their phone without a signal; the work is saved on the phone and sent when the connection comes back."],
+  ["How long does it take to start?", "Most schools are running the same day. Import learners from Excel, add the fee structure, and give parents the paybill number. We help you move opening balances and learner lists from your old system."],
+  ["Do parents need to download an app?", "No. Parents open the parent page in any phone browser and sign in with their phone number and a code sent by SMS. A balance check by USSD works on any phone."],
+  ["Can we keep our own paybill?", "Yes. Payments to the school's own paybill or till are matched to learners using the admission number, and the money goes straight to the school's account, never through us."],
+];
+
 const ROLES: [string, string, string[]][] = [
   ["The bursar", "Starts the day with the books already up to date.", [
     "M-Pesa, bank and eCitizen payments matched to learners", "Arrears reminders by SMS and WhatsApp", "Payroll with PAYE, NSSF, SHIF and housing levy, paid to phones", "Vote heads, capitation and bank reconciliation"]],
@@ -191,8 +207,8 @@ export default function Landing() {
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
           <Link to="/" className="lp-logo"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</Link>
-          <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a></nav>
-          <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
+          <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a><a href="#questions">Questions</a></nav>
+          <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><a href={WA(DEMO_MSG)} target="_blank" rel="noopener noreferrer" className="btn ghost lp-nav-demo">Book a demo</a><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
         </div>
       </header>
 
@@ -202,7 +218,7 @@ export default function Landing() {
           <div className="lp-hero-text">
             <h1>Every M-Pesa payment on the right learner's statement.</h1>
             <p>ElimuBora runs a Kenyan school: fees, the books, payroll, CBE assessment, report cards, the bus and the gate. Parents pay on their phone; the bursar stops typing receipts.</p>
-            <div className="lp-cta"><Link to="/login?mode=signup" className="btn primary lg">Start a free 30 days</Link><Link to="/login" className="btn lg lp-ghost">Sign in</Link></div>
+            <div className="lp-cta"><Link to="/login?mode=signup" className="btn primary lg">Start a free 30 days</Link><a href={WA(DEMO_MSG)} target="_blank" rel="noopener noreferrer" className="btn lg lp-ghost">Book a demo on WhatsApp</a></div>
             <p className="lp-fine">Parents sign in with their phone number. No passwords, no app store.</p>
           </div>
           <PayPhone />
@@ -263,17 +279,36 @@ export default function Landing() {
 
       <Pricing />
 
+      <section className="lp-section" id="questions">
+        <div className="lp-wrap lp-faq-in">
+          <div>
+            <h2>What schools ask first</h2>
+            <p className="lp-lead">Something else? Ask us on WhatsApp or call {PHONE_SHOWN}. A person at {COMPANY} answers.</p>
+          </div>
+          <div className="lp-faq">
+            {FAQ.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}
+          </div>
+        </div>
+      </section>
+
       <section className="lp-close">
         <div className="lp-wrap lp-close-in">
           <h2>Bring this term's fees into one place.</h2>
-          <p>Import learners from Excel, add the fee structure, and give parents the paybill number.</p>
-          <Link to="/login?mode=signup" className="btn lg lp-light">Start a free 30 days</Link>
+          <p>Start on your own today, or let us show you around with your own school's numbers first.</p>
+          <div className="lp-cta">
+            <Link to="/login?mode=signup" className="btn lg lp-light">Start a free 30 days</Link>
+            <a href={WA(DEMO_MSG)} target="_blank" rel="noopener noreferrer" className="btn lg lp-ghost">Book a demo on WhatsApp</a>
+            <a href={`tel:${PHONE}`} className="lp-call">or call {PHONE_SHOWN}</a>
+          </div>
         </div>
       </section>
 
       <footer className="lp-foot">
         <div className="lp-wrap lp-foot-in">
-          <span>ElimuBora, school management for Kenya</span>
+          <div>
+            <strong>ElimuBora</strong> is built and run by {COMPANY}, Kenya.
+            <div className="lp-foot-contact"><a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a><a href={WA("Hello Avinaya, I have a question about ElimuBora.")} target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
+          </div>
           <span><Link to="/login">Sign in</Link><a href="/platform">Partner portal</a></span>
         </div>
       </footer>

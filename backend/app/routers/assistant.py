@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..security import secret_matches
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import AssistantLog
@@ -31,7 +32,7 @@ def _answer(db: Session, phone: str, text: str, channel: str) -> dict:
 def whatsapp_verify(mode: str = Query("", alias="hub.mode"), token: str = Query("", alias="hub.verify_token"),
                     challenge: str = Query("", alias="hub.challenge")):
     """Meta calls this once when the webhook is registered."""
-    if mode == "subscribe" and hmac.compare_digest(token, get_settings().whatsapp_verify_token):
+    if mode == "subscribe" and secret_matches(token, get_settings().whatsapp_verify_token):
         return challenge
     raise HTTPException(403, "Verification failed")
 
@@ -40,6 +41,8 @@ def whatsapp_verify(mode: str = Query("", alias="hub.mode"), token: str = Query(
 async def whatsapp_inbound(request: Request, db: Session = Depends(get_db)):
     raw = await request.body()
     secret = get_settings().whatsapp_app_secret
+    if not secret and not get_settings().debug:  # unsigned messages could pretend to come from any parent
+        raise HTTPException(403, "Set ELIMU_WHATSAPP_APP_SECRET to receive WhatsApp messages")
     if secret:
         sig = request.headers.get("x-hub-signature-256", "")
         good = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
@@ -71,7 +74,7 @@ async def whatsapp_inbound(request: Request, db: Session = Depends(get_db)):
 def sms_inbound(token: str = Query(""), from_: str = Form(..., alias="from"), text: str = Form(""),
                 db: Session = Depends(get_db)):
     """Africa's Talking incoming-SMS callback (shortcode or long number)."""
-    if not hmac.compare_digest(token, get_settings().inbound_sms_token):
+    if not secret_matches(token, get_settings().inbound_sms_token):
         raise HTTPException(403, "Bad token")
     _answer(db, from_, text, "sms")
     return "OK"

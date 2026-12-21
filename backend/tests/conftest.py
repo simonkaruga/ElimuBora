@@ -3,6 +3,7 @@ import os
 
 os.environ.setdefault("ELIMU_DATABASE_URL", "postgresql+psycopg:///elimubora_test")
 os.environ["ELIMU_DEBUG"] = "true"
+os.environ.setdefault("ELIMU_SIGNUP_LIMIT", "1000000")  # every test signs up its own school from one address
 os.environ["ELIMU_MPESA_ENV"] = "simulate"
 os.environ["ELIMU_SMS_PROVIDER"] = "console"
 
@@ -55,9 +56,9 @@ class School:
         self.paybill = str(500000 + next(_seq))
         self.patch("/api/setup/school", {"mpesa_shortcode": self.paybill})
 
-    def get(self, url, **kw):
+    def get(self, url, expect=200, **kw):
         r = self.c.get(url, headers=self.h, **kw)
-        assert r.status_code == 200, r.text
+        assert r.status_code == expect, r.text
         return r.json()
 
     def post(self, url, json=None, expect=200, **kw):

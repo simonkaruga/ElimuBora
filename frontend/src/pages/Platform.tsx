@@ -3,7 +3,8 @@ import { Json, papi, PLATFORM_KEY } from "../api";
 import { Alert, Badge, Card, Empty, Field, Loading, Meter, Modal, Stat, Status, Tabs, toast, useAction, useForm } from "../components/ui";
 import { date, dateTime, fileSize, kes } from "../format";
 
-/** ElimuBora's partner portal: platform admins bill schools and manage agents; agents track leads and commission. */
+/** ElimuBora's partner portal, run by Avinaya: platform admins bill schools and manage agents; agents track leads and
+ * commission. Admins must turn on two-step sign-in before anything else opens (unless the server is in debug mode). */
 export default function Platform() {
   const [me, setMe] = useState<Json | null>(null);
   const [loading, setLoading] = useState(!!localStorage.getItem(PLATFORM_KEY));
@@ -17,12 +18,58 @@ export default function Platform() {
   return (
     <div style={{ minHeight: "100vh" }}>
       <header className="topbar" style={{ background: "var(--brand-950)", color: "#fff", borderColor: "transparent" }}>
-        <div className="row"><img src="/icon.svg" width={26} alt="" /><strong>ElimuBora partner portal</strong><Badge tone={me.role === "admin" ? "blue" : "green"}>{me.role}</Badge></div>
+        <div className="row"><img src="/icon.svg" width={26} alt="" /><strong>ElimuBora partner portal</strong><span className="small" style={{ opacity: .75 }}>Avinaya</span><Badge tone={me.role === "admin" ? "blue" : "green"}>{me.role}</Badge></div>
         <div className="row"><span className="small">{me.full_name}{me.agent_code && <> · code <strong>{me.agent_code}</strong></>}</span>
           <button className="btn sm" onClick={out}>Sign out</button></div>
       </header>
-      <main className="content" style={{ margin: "0 auto" }}>{me.role === "admin" ? <Admin /> : <Agent me={me} />}</main>
+      <main className="content" style={{ margin: "0 auto" }}>
+        {me.mfa_required ? <PortalMfa required onDone={setMe} />
+          : <>{!me.mfa && <PortalMfa onDone={setMe} />}{me.role === "admin" ? <Admin /> : <Agent me={me} />}</>}
+      </main>
     </div>
+  );
+}
+
+/** Two-step sign-in for a portal account. Required for Avinaya's admins; offered to agents. */
+function PortalMfa({ required, onDone }: { required?: boolean; onDone: (me: Json) => void }) {
+  const { busy, run } = useAction();
+  const [password, setPassword] = useState("");
+  const [setup, setSetup] = useState<Json | null>(null);
+  const [code, setCode] = useState("");
+  const [done, setDone] = useState<Json | null>(null);
+  if (done) return (
+    <Card title="Two-step sign-in is on">
+      <div className="stack">
+        <Alert tone="warn">Write these recovery codes down and keep them somewhere safe, away from your phone. Each one signs you in once if you lose the phone. They are shown only now.</Alert>
+        <div className="secret" style={{ columns: 2 }}>{done.recovery_codes.map((c: string) => <div key={c}>{c}</div>)}</div>
+        <button className="btn primary" onClick={() => onDone(done.me)}>I have written them down</button>
+      </div>
+    </Card>
+  );
+  return (
+    <Card title={required ? "Turn on two-step sign-in to continue" : <>Two-step sign-in <Badge tone="amber">Off</Badge></>}>
+      {required && <p style={{ marginTop: 0 }}>Platform admins control every school's billing, so Avinaya requires a code from an authenticator app on top of the password. Nothing else in the portal opens until this is on.</p>}
+      {!setup ? (
+        <div className="stack">
+          <p className="muted" style={{ margin: 0 }}>After your password, the portal will also ask for a code from an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, Authy and others work).</p>
+          <Field label="Confirm your password"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+          <button className="btn primary" disabled={busy || !password} onClick={() => run(async () => setSetup(await papi("/mfa/setup", { body: { password } })))}>Set up</button>
+        </div>
+      ) : (
+        <div className="stack">
+          <ol className="steps">
+            <li>Open your authenticator app and add an account. On this phone you can <a href={setup.otpauth_uri}>tap here to add it</a>.</li>
+            <li>Or choose "enter a setup key" and type this key (time-based):<div className="secret">{setup.secret.match(/.{1,4}/g).join(" ")}</div></li>
+            <li>Enter the 6-digit code the app shows.</li>
+          </ol>
+          <Field label="6-digit code"><input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} style={{ fontSize: 20, letterSpacing: 6 }} /></Field>
+          <div className="row">
+            <button className="btn primary" disabled={busy || code.length !== 6} onClick={() => run(async () => setDone(await papi("/mfa/enable", { body: { code } })))}>Turn on</button>
+            <button className="btn ghost" onClick={() => setSetup(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -46,7 +93,7 @@ function PlatformLogin({ onIn }: { onIn: (r: Json) => void }) {
     <div className="auth-form" style={{ minHeight: "100vh" }}>
       <div className="card card-pad stack">
         <div className="brand" style={{ color: "var(--brand-900)", padding: 0 }}><img src="/icon.svg" alt="" /> Partner portal</div>
-        <p className="muted" style={{ margin: 0 }}>For ElimuBora staff and sales agents. Schools sign in at <a href="/login">/login</a>.</p>
+        <p className="muted" style={{ margin: 0 }}>For Avinaya staff and ElimuBora sales agents. Schools sign in at <a href="/login">/login</a>.</p>
         {err && <Alert tone="error">{err}</Alert>}
         <form className="form" onSubmit={submit}>
           <Field label="Phone or email"><input autoFocus value={identifier} onChange={(e) => setId(e.target.value)} required /></Field>

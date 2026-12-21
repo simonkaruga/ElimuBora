@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     whatsapp_verify_token: str = "dev-whatsapp-verify"  # echoed back when Meta verifies the webhook
     whatsapp_app_secret: str = ""  # when set, inbound webhooks must carry a valid X-Hub-Signature-256
     inbound_sms_token: str = "dev-inbound-sms"  # ?token= on the Africa's Talking callbacks: SMS, delivery reports, USSD
+    # Avinaya's platform admins must use two-step sign-in (outside debug): until they turn it on, the partner
+    # portal opens only its set-up screen. Agents never see school data, so it is their choice.
+    platform_admin_mfa: bool = True
+    signup_limit: int = 5  # new schools from one address in 15 minutes
     platform_paybill: str = "4123456"  # ElimuBora's own paybill shown on subscription invoices
     platform_mpesa_passkey: str = ""  # STK passkey for ElimuBora's paybill (falls back to mpesa_passkey)
     trial_days: int = 30  # new schools get every Complete feature, unbilled, for this long
@@ -110,6 +114,9 @@ def problems(s: Settings, rls: str = "unknown") -> tuple[list[str], list[str]]:
                     "API as a plain role (see README, Going to production)")
     if s.mpesa_env != "simulate" and s.mpesa_callback_token.startswith("dev-"):
         stop.append("Set ELIMU_MPESA_CALLBACK_TOKEN: anyone who knows the default could post fake payments")
+    for name, value in (("ELIMU_MPESA_CALLBACK_TOKEN", s.mpesa_callback_token), ("ELIMU_INBOUND_SMS_TOKEN", s.inbound_sms_token)):
+        if len(value or "") < 12:
+            stop.append(f"Set {name} to a random value of 12 characters or more: callbacks are refused until then")
     if s.inbound_sms_token.startswith("dev-"):
         stop.append("Set ELIMU_INBOUND_SMS_TOKEN to a random value: the USSD and SMS callbacks answer with fee balances")
     if s.whatsapp_token and not s.whatsapp_app_secret:

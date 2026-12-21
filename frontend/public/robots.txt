@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /$
+Allow: /landing/
+Disallow: /api/
+Disallow: /platform
+Disallow: /login
+Disallow: /parent

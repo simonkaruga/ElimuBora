@@ -71,7 +71,9 @@ services:
 
   frontend:
     <<: *defaults
-    build: ./frontend
+    build:
+      context: ./frontend
+      args: { VITE_SITE_URL: "${SITE_URL:-}" }  # e.g. https://www.your-domain.co.ke
     image: elimubora-frontend
     ports: ["${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8088}:80"]
     depends_on:
