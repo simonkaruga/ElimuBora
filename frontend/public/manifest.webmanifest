@@ -1,1 +1,17 @@
-{"name":"ElimuBora","short_name":"ElimuBora","start_url":"/","display":"standalone","background_color":"#f3f4f6","theme_color":"#24080e","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}
+{
+  "id": "/",
+  "name": "ElimuBora",
+  "short_name": "ElimuBora",
+  "description": "School management for Kenya: fees by M-Pesa, CBE assessment, attendance and parents.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f4f6",
+  "theme_color": "#24080e",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }],
+  "shortcuts": [
+    { "name": "Attendance", "url": "/attendance" },
+    { "name": "Gate scanner", "url": "/gate" },
+    { "name": "Payments", "url": "/payments" }
+  ]
+}

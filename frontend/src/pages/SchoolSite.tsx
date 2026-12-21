@@ -42,7 +42,8 @@ export default function SchoolSite() {
         </nav>
       </header>
 
-      <section className="site-hero" id="top">
+      <section className={`site-hero ${s.cover ? "with-photo" : ""}`} id="top">
+        {s.cover && <img className="site-hero-photo" src={s.cover} alt="" />}
         <div className="site-wrap">
           {s.logo && <img className="site-crest" src={s.logo} alt={`${s.name} logo`} />}
           <h1>{s.name}</h1>

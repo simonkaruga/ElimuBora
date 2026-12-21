@@ -11,6 +11,7 @@ from .attendance import summary
 from .compliance import capitation
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+MONEY = ("director", "principal", "bursar", "deputy")  # who sees the school's collections and arrears
 
 
 @router.get("/dashboard")
@@ -26,11 +27,28 @@ def dashboard(ctx: Ctx = Depends(require(*STAFF))):
         return int(db.scalar(select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(
             Payment.tenant_id == t, Payment.status == "matched", Payment.received_at >= since)) or 0)
 
-    bals = balances.balances_for(db, t)
     active = db.scalar(select(func.count()).where(Learner.tenant_id == t, Learner.status == "active")) or 0
-    out = {
-        "school": ctx.tenant.name, "term": f"{term.name} {term.academic_year.year}" if term else None,
-        "term_id": term.id if term else None, "learners": active,
+    out = {"school": ctx.tenant.name, "term": f"{term.name} {term.academic_year.year}" if term else None,
+           "term_id": term.id if term else None, "learners": active, "money": ctx.role in MONEY}
+    att = summary(today, ctx)
+    out["attendance"] = {"rate": att["rate"], "streams_done": att["streams_done"],
+                         "streams_total": att["streams_total"]}
+    if term:
+        out["assessment_completion"] = completion(term.id, ctx)["percent"]
+    att_since = today - timedelta(days=27)
+    out["attendance_trend"] = [
+        {"day": d, "rate": round(100 * int(p) / int(n)) if n else None, "marked": int(n)}
+        for d, n, p in db.execute(
+            select(AttendanceRecord.day, func.count(),
+                   func.sum(case((AttendanceRecord.status.in_(("present", "late")), 1), else_=0)))
+            .where(AttendanceRecord.tenant_id == t, AttendanceRecord.day >= att_since)
+            .group_by(AttendanceRecord.day).order_by(AttendanceRecord.day))]
+    out["collections_trend"] = []
+    if ctx.role not in MONEY:  # teachers, the gate and the kitchen do not see the school's money
+        return out
+
+    bals = balances.balances_for(db, t)
+    out |= {
         "collected_today_cents": collected(start_today), "collected_term_cents": collected(term_start),
         "outstanding_cents": sum(v for v in bals.values() if v > 0),
         "learners_owing": sum(1 for v in bals.values() if v > 0),
@@ -39,15 +57,10 @@ def dashboard(ctx: Ctx = Depends(require(*STAFF))):
         "sms_spend_term_cents": int(db.scalar(select(func.coalesce(func.sum(Message.cost_cents), 0)).where(
             Message.tenant_id == t, Message.created_at >= term_start)) or 0),
     }
-    att = summary(today, ctx)
-    out["attendance"] = {"rate": att["rate"], "streams_done": att["streams_done"],
-                         "streams_total": att["streams_total"]}
     if term:
-        out["assessment_completion"] = completion(term.id, ctx)["percent"]
-        if ctx.role in ("director", "principal", "bursar", "deputy"):
-            cap = capitation(term.id, ctx)
-            out["capitation"] = {"expected_cents": cap["expected_cents"], "received_cents": cap["received_cents"],
-                                 "shortfall_cents": cap["shortfall_cents"]}
+        cap = capitation(term.id, ctx)
+        out["capitation"] = {"expected_cents": cap["expected_cents"], "received_cents": cap["received_cents"],
+                             "shortfall_cents": cap["shortfall_cents"]}
     # the charts: days are Nairobi days
     day_of = func.date(func.timezone("Africa/Nairobi", Payment.received_at))
     since = today - timedelta(days=29)
@@ -68,14 +81,6 @@ def dashboard(ctx: Ctx = Depends(require(*STAFF))):
             o[0], o[1] = o[0] + bal, o[1] + 1
     out["owing_by_grade"] = sorted(({"grade": g, "amount_cents": a, "learners": n} for g, (a, n) in owing.items()),
                                    key=lambda x: -x["amount_cents"])
-    att_since = today - timedelta(days=27)
-    out["attendance_trend"] = [
-        {"day": d, "rate": round(100 * int(p) / int(n)) if n else None, "marked": int(n)}
-        for d, n, p in db.execute(
-            select(AttendanceRecord.day, func.count(),
-                   func.sum(case((AttendanceRecord.status.in_(("present", "late")), 1), else_=0)))
-            .where(AttendanceRecord.tenant_id == t, AttendanceRecord.day >= att_since)
-            .group_by(AttendanceRecord.day).order_by(AttendanceRecord.day))]
     return out
 
 

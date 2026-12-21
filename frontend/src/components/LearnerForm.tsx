@@ -59,7 +59,9 @@ export default function LearnerForm({ learner, onClose, onSaved }: { learner?: J
         <Field label="UPI (KEMIS)"><input value={f.upi || ""} onChange={set("upi")} style={{ textTransform: "uppercase" }} /></Field>
         <Field label="Birth certificate no."><input value={f.birth_cert_no || ""} onChange={set("birth_cert_no")} inputMode="numeric" /></Field>
         <Field label="KNEC assessment no."><input value={f.assessment_no || ""} onChange={set("assessment_no")} /></Field>
-        <Field label="Medical / emergency notes" full><input value={f.medical_notes || ""} onChange={set("medical_notes")} /></Field>
+        {learner?.medical_hidden
+          ? <Field label="Medical / emergency notes" full hint="Kept private: leaders, teachers and the nurse see and change these"><input value="" disabled placeholder="Private" /></Field>
+          : <Field label="Medical / emergency notes" full><input value={f.medical_notes || ""} onChange={set("medical_notes")} /></Field>}
         <label className="check"><input type="checkbox" checked={f.is_boarder} onChange={(e) => setF({ ...f, is_boarder: e.target.checked })} /> Boarder</label>
         <label className="check"><input type="checkbox" checked={f.is_capitation_eligible} onChange={(e) => setF({ ...f, is_capitation_eligible: e.target.checked })} /> Counts for capitation</label>
       </div>

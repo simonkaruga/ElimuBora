@@ -56,7 +56,7 @@ adb install app/build/outputs/apk/debug/app-debug.apk && npx expo start
 4. **Accounts** (Avinaya's own):
    - Google Play Console: one-off USD 25. A new personal account must run a closed test with at least
      12 testers for 14 days before it can publish; an organisation account (it needs a D-U-N-S number) doesn't.
-   - Apple Developer Program: USD 99 a year. Enrol as an organisation so the store shows Avinaya as the seller.
+   - Apple Developer Program: USD 99 a year. Enrol as an organisation so the store shows Avinaya Solutions Ltd as the seller.
    - Expo account (free) for the cloud builds.
 5. **Store listing.** Use the privacy policy at `https://<your site>/privacy`. Data safety / privacy answers:
    - The app collects: phone number, the children's names, and their school fee, attendance and results records.

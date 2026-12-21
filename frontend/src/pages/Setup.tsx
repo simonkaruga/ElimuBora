@@ -180,10 +180,30 @@ function VoteHeads() {
   );
 }
 
+/** Extra trust a general "staff" login can be given. Without a duty a guard, cook or driver sees neither. */
+const DUTIES: [string, string, string][] = [
+  ["nurse", "School nurse", "Opens the sick bay and learners' health notes"],
+  ["office", "School office", "Opens the learner register and the KEMIS export"],
+];
+
+function DutyPicker({ value, onChange, disabled }: { value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
+  return (
+    <div className="duty-picker">
+      {DUTIES.map(([k, label, what]) => (
+        <label key={k} className="check" title={what}>
+          <input type="checkbox" checked={value.includes(k)} disabled={disabled}
+            onChange={(e) => onChange(e.target.checked ? [...value, k] : value.filter((x) => x !== k))} /> {label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function Staff() {
   const { me } = useAuth();
   const { data, reload } = useApi("/setup/staff");
-  const [f, setF] = useState({ full_name: "", phone: "", email: "", role: "teacher", password: "" });
+  const blank = { full_name: "", phone: "", email: "", role: "teacher", password: "", duties: [] as string[] };
+  const [f, setF] = useState(blank);
   const { busy, run } = useAction();
   if (!data) return <Loading />;
   const admin = can(me, "director", "principal");
@@ -191,7 +211,10 @@ function Staff() {
     <div className="grid g2">
       <Card pad={false} title="Staff accounts">
         <table><tbody>{data.map((s: Json) => (
-          <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge></td>
+          <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge>
+              {s.role === "staff" && (admin && s.is_active
+                ? <DutyPicker value={s.duties || []} disabled={busy} onChange={(d) => run(() => api(`/setup/staff/${s.membership_id}/duties`, { method: "PUT", body: { duties: d } }), "Duties saved").then(reload)} />
+                : (s.duties || []).map((d: string) => <div key={d} className="muted small">{DUTIES.find(([k]) => k === d)?.[1] || d}</div>))}</td>
             <td className="num">{admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost" title="End their session on every device, e.g. when a phone is lost" onClick={() => confirm(`Sign ${s.full_name} out on every device? They can sign in again.`) && run(() => api(`/setup/staff/${s.membership_id}/sign-out`, { method: "POST" }), "Signed out everywhere")}>Sign out</button>}
               {admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${s.full_name}'s access?`) && run(() => api(`/setup/staff/${s.membership_id}/deactivate`, { method: "POST" }), "Access removed").then(reload)}>Remove</button>}</td></tr>
         ))}</tbody></table>
@@ -202,11 +225,12 @@ function Staff() {
             <Field label="Full name"><input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></Field>
             <div className="form cols">
               <Field label="Phone"><input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
-              <Field label="Role"><select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{["principal", "deputy", "bursar", "teacher", "staff", "director"].map((r) => <option key={r}>{r}</option>)}</select></Field>
+              <Field label="Role"><select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value, duties: [] })}>{["principal", "deputy", "bursar", "teacher", "staff", "director"].map((r) => <option key={r}>{r}</option>)}</select></Field>
             </div>
+            {f.role === "staff" && <Field label="Duties" hint="Staff logins are for the office, the nurse, the gate, drivers and stores. Tick only what this person's job needs: without a duty they cannot open health records or the learner register."><DutyPicker value={f.duties} onChange={(d) => setF({ ...f, duties: d })} /></Field>}
             <Field label="Email (optional)"><input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Temporary password" hint="At least 8 characters"><input value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
-            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), (r: Json) => r.own_password ? "Added. They already have an ElimuBora account, so they sign in with their own password (or “Forgot password”), not this one." : "Staff added").then(() => { setF({ full_name: "", phone: "", email: "", role: "teacher", password: "" }); reload(); })}>Add</button>
+            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), (r: Json) => r.own_password ? "Added. They already have an ElimuBora account, so they sign in with their own password (or “Forgot password”), not this one." : "Staff added").then(() => { setF(blank); reload(); })}>Add</button>
           </div>
         </Card>
       )}
@@ -523,6 +547,22 @@ async function logoFile(file: File): Promise<Blob> {
   return png.size <= 280 * 1024 ? png : as("image/webp", 0.9);
 }
 
+/** Shrink a cover photo to 1600 px wide as a JPEG: sharp on a big screen, well under the 900 KB limit. */
+async function coverFile(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / img.width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  for (const q of [0.82, 0.7, 0.55]) {
+    const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", q));
+    if (!b) throw new Error("Could not read that photo");
+    if (b.size <= 850 * 1024) return b;
+  }
+  throw new Error("That photo is too detailed to shrink. Try another one.");
+}
+
 const RED = "#a3172c";
 
 function Site() {
@@ -546,6 +586,12 @@ function Site() {
     await api("/site/logo", { method: "PUT", form });
     reload(); refresh();
   }, "Logo saved");
+  const pickCover = (file?: File) => file && run(async () => {
+    const form = new FormData();
+    form.append("file", await coverFile(file), "cover.jpg");
+    await api("/site/cover", { method: "PUT", form });
+    reload(); refresh();
+  }, "Cover photo saved");
   const saveColour = (c: string | null) => run(async () => { await api("/site/brand", { method: "PUT", body: { brand_colour: c } }); reload(); refresh(); }, "Colour saved");
   const saveSite = (published: boolean) => run(async () => {
     await api("/site/website", { method: "PUT", body: { published, motto: w.motto, about: w.about, highlights: String(w.highlights).split("\n").map((h) => h.trim()).filter(Boolean) } });
@@ -576,6 +622,18 @@ function Site() {
               {data.brand_colour && <button className="btn sm ghost" disabled={busy} onClick={() => saveColour(null)}>Use ElimuBora red</button>}
             </div>
           </Field>
+        </div>
+      </Card>
+      <Card title="Cover photo">
+        <div className="form">
+          <div className={`cover-preview ${data.cover ? "" : "empty"}`}>
+            {data.cover ? <img src={data.cover} alt="The school's cover photo" /> : <span className="muted small">No cover photo yet. The dashboard shows a classroom photo until you add one.</span>}
+          </div>
+          <div className="toolbar">
+            <label className="btn sm">{data.cover ? "Change photo" : "Add photo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(e) => { pickCover(e.target.files?.[0]); e.target.value = ""; }} /></label>
+            {data.cover && <button className="btn sm ghost" disabled={busy} onClick={() => run(async () => { await api("/site/cover", { method: "DELETE" }); reload(); refresh(); }, "Cover photo removed")}>Remove</button>}
+          </div>
+          <p className="muted small" style={{ margin: 0 }}>A wide photo of your school: the gate, the buildings, an assembly or learners in class. It goes across the top of the dashboard and of your school website, so anyone can see it. Use a photo the school has permission to share.</p>
         </div>
       </Card>
       <Card title="School website" actions={w.published ? <Badge tone="green">Published</Badge> : <Badge>Not published</Badge>}>

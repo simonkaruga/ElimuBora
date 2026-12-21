@@ -113,7 +113,7 @@ function Profile({ l, onChange, canPhoto }: { l: Json; onChange: () => void; can
         <dl className="grid g2" style={{ margin: 0, rowGap: 10 }}>
           {[["Gender", l.gender === "F" ? "Female" : l.gender === "M" ? "Male" : "—"], ["Date of birth", date(l.dob)], ["UPI", l.upi || "—"],
             ["Birth certificate", l.birth_cert_no || "—"], ["Assessment no.", l.assessment_no || "—"], ["Admitted", date(l.admitted_on)],
-            ["Boarder", l.is_boarder ? "Yes" : "No"], ["Counts for capitation", l.is_capitation_eligible ? "Yes" : "No"], ["Medical notes", l.medical_notes || "—"]].map(([k, v]) => (
+            ["Boarder", l.is_boarder ? "Yes" : "No"], ["Counts for capitation", l.is_capitation_eligible ? "Yes" : "No"], ["Medical notes", l.medical_hidden ? "Seen by leaders, teachers and the nurse only" : l.medical_notes || "—"]].map(([k, v]) => (
             <div key={k}><dt className="muted small">{k}</dt><dd style={{ margin: 0 }}>{v}</dd></div>
           ))}
         </dl>

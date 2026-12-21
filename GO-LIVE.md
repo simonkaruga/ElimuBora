@@ -12,7 +12,7 @@ Work through this in order. The accounts take the longest, so apply for them on 
 | Africa's Talking | africastalking.com: create an account, top up, request a **sender ID** (e.g. ELIMUBORA) | Username, API key, approved sender ID | Sender ID: 1–3 weeks; plain SMS works the same day |
 | Domain | Any Kenyan registrar (e.g. a .co.ke domain) | The address schools and parents use | Same day |
 | Server | A cloud server in or near Kenya: 4 GB memory, 2 CPUs, 80 GB disk, Ubuntu 24.04 (6 GB if you run virus scanning). A second, smaller one for the standby database | Where ElimuBora runs | Same day |
-| Data Commissioner | odpc.go.ke: register Avinaya as a data processor (and controller for its own customers) | A registration certificate | 2–6 weeks |
+| Data Commissioner | odpc.go.ke: register Avinaya Solutions Ltd as a data processor (and controller for its own customers) | A registration certificate | 2–6 weeks |
 | Optional: WhatsApp | Meta Business: verify Avinaya, add a WhatsApp number, create two templates (an *authentication* template for sign-in codes and a *utility* template with one variable `{{1}}`) | Token, phone number id, app secret, template names | 1–2 weeks |
 | Optional: KRA eTIMS | itax.kra.go.ke, for each school that wants signed invoices: register an OSCU device | Branch id, device serial | Per school |
 | Parent app stores | Google Play Console (USD 25 once), Apple Developer (USD 99 a year, as an organisation), Expo (free), Firebase (free, for Android notifications) | Avinaya's store listings and push notifications | Google: 1–3 days, plus 14 days of closed testing on a new personal account. Apple: 1–2 weeks with a D-U-N-S number |

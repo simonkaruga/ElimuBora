@@ -684,3 +684,65 @@ tr.clickable:hover td { background: var(--brand-50); }
 .plan-sheet td { vertical-align: top; white-space: pre-wrap; }
 .plan-lines { height: 96px; background: repeating-linear-gradient(transparent 0 31px, var(--line-2) 31px 32px); }
 @media print { body:has(.plan-sheet) .page-head { display: none; } .plan-sheet { padding: 0; } .plan-sheet h3 { break-after: avoid; } .plan-sheet tr { break-inside: avoid; } }
+
+/* gate scanner */
+.gate-input { font-size: 22px !important; min-height: 60px; letter-spacing: .02em; }
+.gate-result { margin-top: 16px; border-radius: var(--radius); padding: 18px 20px; display: grid; gap: 4px; background: var(--bg); border: 2px solid var(--line-2); }
+.gate-result.in { background: #ecfdf3; border-color: var(--green-600); }
+.gate-result.out { background: #eff6ff; border-color: var(--blue-600); }
+.gate-result.bad { background: #fef2f2; border-color: #dc2626; }
+.gate-result.wait { background: #fffbeb; border-color: #d97706; }
+.gate-dir { font-size: 15px; font-weight: 800; letter-spacing: .06em; }
+.gate-dir span { font-weight: 600; letter-spacing: 0; color: var(--ink-2); margin-left: 6px; }
+.gate-name { font-size: 28px; font-weight: 750; line-height: 1.15; }
+
+/* where the bus is, for parents */
+.bus-stops { list-style: none; margin: 4px 0; padding: 0 0 0 4px; display: grid; gap: 0; }
+.bus-stops li { position: relative; padding: 4px 0 4px 22px; display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
+.bus-stops li::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--line-2); }
+.bus-stops li:first-child::before { top: 50%; }
+.bus-stops li:last-child::before { bottom: 50%; }
+.bus-stops .dot { position: absolute; left: 0; width: 12px; height: 12px; border-radius: 99px; background: #fff; border: 2px solid var(--line-2); }
+.bus-stops li.yours { color: var(--ink); font-weight: 650; }
+.bus-stops li.yours .dot { border-color: var(--brand-700); }
+.bus-stops li.here .dot { background: var(--brand-700); border-color: var(--brand-700); box-shadow: 0 0 0 4px var(--brand-100); }
+.bus-stops .tag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: var(--brand-700); color: #fff; }
+.bus-stops .tag.mine { background: var(--brand-100); color: var(--brand-800); }
+
+/* ---------------------------------------------------------------- pictures in the portal */
+.school-banner { position: relative; height: 168px; border-radius: var(--radius); overflow: hidden; background: var(--brand-900); }
+.school-banner > img:first-child { width: 100%; height: 100%; object-fit: cover; object-position: center 35%; display: block; }
+.school-banner::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(20, 6, 10, .78) 0%, rgba(20, 6, 10, .35) 55%, rgba(20, 6, 10, .05) 100%); }
+.school-banner-text { position: absolute; z-index: 1; left: 22px; bottom: 18px; display: flex; align-items: center; gap: 14px; color: #fff; }
+.school-banner-text strong { display: block; font-size: 22px; line-height: 1.15; letter-spacing: -.01em; }
+.school-banner-text span { font-size: 13px; opacity: .88; }
+.school-banner-logo { width: 54px; height: 54px; object-fit: contain; background: #fff; border-radius: 12px; padding: 5px; }
+.school-banner-add { position: absolute; z-index: 1; right: 14px; top: 14px; background: rgba(255, 255, 255, .92); }
+@media (max-width: 640px) {
+  .school-banner { height: 128px; }
+  .school-banner-text strong { font-size: 17px; }
+  .school-banner-logo { width: 42px; height: 42px; }
+  .school-banner-add { display: none; }
+}
+@media print { .school-banner { display: none; } }
+
+.cover-preview { aspect-ratio: 16 / 6; border-radius: 10px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); display: grid; place-items: center; text-align: center; padding: 0; }
+.cover-preview.empty { padding: 16px; border-style: dashed; }
+.cover-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.who-cell { display: inline-flex; align-items: center; gap: 10px; }
+.avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: none; background: var(--brand-50); }
+.avatar.none { display: inline-grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--brand-800); }
+
+.gate-result:has(.gate-photo) { grid-template-columns: 1fr auto; column-gap: 18px; }
+.gate-result:has(.gate-photo) > :not(.gate-photo) { grid-column: 1; }
+.gate-photo { grid-column: 2; grid-row: 1 / span 5; width: 120px; height: 150px; border-radius: 10px; object-fit: cover; background: #fff; border: 1px solid var(--line-2); align-self: center; }
+.gate-photo.none { display: grid; place-items: center; font-size: 36px; font-weight: 750; color: var(--ink-3, #6b7280); }
+
+.site-hero.with-photo { position: relative; overflow: hidden; }
+.site-hero-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.site-hero.with-photo::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(20, 6, 10, .55), rgba(20, 6, 10, .78)); z-index: 1; }
+.site-hero.with-photo .site-wrap { position: relative; z-index: 2; }
+
+.duty-picker { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 13px; }
+.duty-picker .check { margin: 0; }

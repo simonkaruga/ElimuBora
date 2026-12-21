@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
+from ..deps import ACADEMIC, ADMIN, RESULTS, STAFF, Ctx, require, require_duty
 from ..models import (AssessmentResult, AssessmentTask, Exam, Grade, GradingScheme, Learner, Mark, ReportCard,
                       RubricLevel, RubricScheme, Subject, SubStrand, Term)
 from ..services import academics, ai, jobs, messaging
@@ -64,7 +64,7 @@ def list_tasks(term_id: int | None = None, grade_id: int | None = None, subject_
 
 
 @router.get("/tasks/{task_id}/sheet")
-def task_sheet(task_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*STAFF))):
+def task_sheet(task_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*RESULTS))):
     t = ctx.get(AssessmentTask, task_id)
     q = select(Learner).where(Learner.grade_id == t.grade_id, Learner.status == "active")
     if stream_id:
@@ -158,7 +158,7 @@ def list_exams(term_id: int | None = None, grade_id: int | None = None, ctx: Ctx
 
 
 @router.get("/exams/{exam_id}/sheet")
-def mark_sheet(exam_id: int, subject_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*STAFF))):
+def mark_sheet(exam_id: int, subject_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*RESULTS))):
     e = ctx.get(Exam, exam_id)
     ctx.get(Subject, subject_id)
     q = select(Learner).where(Learner.grade_id == e.grade_id, Learner.status == "active")
@@ -216,7 +216,7 @@ def save_marks(exam_id: int, body: MarksIn, ctx: Ctx = Depends(require(*ACADEMIC
 
 
 @router.get("/exams/{exam_id}/analysis")
-def exam_analysis(exam_id: int, ctx: Ctx = Depends(require(*STAFF))):
+def exam_analysis(exam_id: int, ctx: Ctx = Depends(require(*RESULTS))):
     out = academics.analyse_exam(ctx.db, ctx.get(Exam, exam_id))
     if ctx.role not in (*ADMIN, "deputy"):  # teachers see results, not colleagues ranked against each other
         out["teachers"] = []
@@ -276,7 +276,7 @@ def _rc_out(rc: ReportCard) -> dict:
 
 @router.get("/report-cards")
 def list_report_cards(term_id: int, grade_id: int | None = None, stream_id: int | None = None,
-                      ctx: Ctx = Depends(require(*STAFF))):
+                      ctx: Ctx = Depends(require_duty(RESULTS, "office"))):
     q = select(ReportCard).join(Learner).where(ReportCard.tenant_id == ctx.tenant_id, ReportCard.term_id == term_id)
     if grade_id:
         q = q.where(Learner.grade_id == grade_id)
@@ -367,7 +367,7 @@ def publish(body: PublishIn, ctx: Ctx = Depends(require(*ADMIN, "deputy"))):
 
 
 @router.get("/completion")
-def completion(term_id: int, ctx: Ctx = Depends(require(*STAFF))):
+def completion(term_id: int, ctx: Ctx = Depends(require(*RESULTS))):
     """Assessment completion per grade and learning area: results entered vs expected."""
     tasks = ctx.db.scalars(select(AssessmentTask).where(AssessmentTask.tenant_id == ctx.tenant_id,
                                                         AssessmentTask.term_id == term_id)).all()

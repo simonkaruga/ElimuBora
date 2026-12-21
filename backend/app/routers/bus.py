@@ -1,4 +1,5 @@
 """Bus check-in: who got on, who got off, who did not turn up; and a message to the parent each time."""
+import math
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from ..deps import ADMIN, STAFF, Ctx, require
-from ..models import BusCheck, BusTrip, Learner, LearnerRoute, Route
+from ..models import BusCheck, BusTrip, Learner, LearnerRoute, Route, RouteStop
 from ..services import messaging
 from ..services.mpesa import EAT
 from ..util import audit, now
@@ -286,6 +287,28 @@ def live(trip: BusTrip | None) -> dict | None:
                        f"#map=16/{trip.last_lat}/{trip.last_lng}"}
 
 
+def km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Distance over the ground (haversine)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lng2 - lng1) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(a))
+
+
+def near(r: Route, mine: RouteStop | None, lat: float, lng: float) -> dict | None:
+    """The stop the bus is closest to, and how far it is from the child's stop, from the stops' saved places."""
+    placed = [s for s in r.stops if s.lat is not None and s.lng is not None]
+    if not placed:
+        return None
+    closest = min(placed, key=lambda s: km(lat, lng, s.lat, s.lng))
+    out = {"stop": closest.name, "km_to_stop": round(km(lat, lng, closest.lat, closest.lng), 1),
+           "stops": [{"name": s.name, "placed": s.lat is not None, "yours": bool(mine and s.id == mine.id),
+                      "here": s.id == closest.id} for s in r.stops]}
+    if mine and mine.lat is not None:
+        out["km_to_yours"] = round(km(lat, lng, mine.lat, mine.lng), 1)
+        out["stops_away"] = abs(mine.sequence - closest.sequence)
+    return out
+
+
 # ================================================================== for parents
 
 def for_parent(ctx: Ctx, l: Learner) -> dict:
@@ -305,6 +328,8 @@ def for_parent(ctx: Ctx, l: Learner) -> dict:
         for direction in ("evening", "morning"):
             if lr.direction in ("both", direction) and (position := live(_trip(ctx, r.id, today(), direction))):
                 break
+    if position and r:
+        position["near"] = near(r, stop, position["lat"], position["lng"])
     return {"live": position, "route": {"name": r.name, "vehicle": r.vehicle.reg_no if r.vehicle else None, "direction": lr.direction,
                       "stop": stop.name if stop else None, "pickup_time": stop.pickup_time if stop else None}
             if r else None,

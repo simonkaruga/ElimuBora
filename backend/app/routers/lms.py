@@ -11,7 +11,7 @@ from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
+from ..deps import ACADEMIC, ADMIN, RESULTS, STAFF, Ctx, require
 from ..models import (Assignment, Grade, Learner, LearnerAccount, LearnerPhoto, LmsFile, LmsResource, Membership, Quiz, QuizAttempt,
                       QuizQuestion, Stream, Subject, Submission, Tenant, User)
 from ..security import hash_otp, make_token
@@ -275,7 +275,7 @@ def list_assignments(grade_id: int | None = None, ctx: Ctx = Depends(require(*ST
 
 
 @router.get("/assignments/{assignment_id}")
-def assignment_roster(assignment_id: int, ctx: Ctx = Depends(require(*STAFF))):
+def assignment_roster(assignment_id: int, ctx: Ctx = Depends(require(*RESULTS))):
     a = ctx.get(Assignment, assignment_id)
     subs = {s.learner_id: s for s in ctx.db.scalars(select(Submission).where(Submission.assignment_id == a.id))}
     handed_in = files.by_owner(ctx.db, "submission_id", [s.id for s in subs.values() if s.submitted_at])
@@ -599,7 +599,7 @@ def publish_quiz(quiz_id: int, publish: bool = True, sms_parents: bool = False,
 
 
 @router.get("/quizzes/{quiz_id}/results")
-def quiz_results(quiz_id: int, ctx: Ctx = Depends(require(*STAFF))):
+def quiz_results(quiz_id: int, ctx: Ctx = Depends(require(*RESULTS))):
     """Best attempt per learner, the class mean, and how many got each question right (of those who had it)."""
     z = ctx.get(Quiz, quiz_id)
     attempts = ctx.db.scalars(select(QuizAttempt).where(QuizAttempt.quiz_id == z.id,

@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
-from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
+from ..deps import ADMIN, DUTIES, FINANCE, STAFF, Ctx, require
 from ..models import (AcademicYear, Competency, FeeItem, FeeStructure, Grade, GradingScheme, Learner, Membership,
                       RubricLevel, RubricScheme, Stream, Strand, SubStrand, Subject, Term, User, VoteHead)
 from ..security import hash_password
@@ -429,7 +429,37 @@ def list_staff(ctx: Ctx = Depends(require(*STAFF))):
     rows = ctx.db.execute(select(Membership, User).join(User, User.id == Membership.user_id).where(
         Membership.tenant_id == ctx.tenant_id, Membership.role.in_(STAFF)).order_by(User.full_name)).all()
     return [{"membership_id": m.id, "user_id": u.id, "full_name": u.full_name, "phone": u.phone, "email": u.email,
-             "role": m.role, "is_active": m.is_active} for m, u in rows]
+             "role": m.role, "duties": m.duties or [], "is_active": m.is_active} for m, u in rows]
+
+
+@router.get("/staff/duties")
+def duty_list(ctx: Ctx = Depends(require(*ADMIN))):
+    """What a general staff login can be trusted with, beyond the everyday work every staff login does."""
+    return [{"key": k, "label": v} for k, v in DUTIES.items()]
+
+
+class DutiesIn(BaseModel):
+    duties: list[str] = Field(default_factory=list, max_length=len(DUTIES))
+
+
+def _duties(role: str, duties: list[str]) -> list[str]:
+    bad = [d for d in duties if d not in DUTIES]
+    if bad:
+        raise HTTPException(422, f"Unknown duty: {', '.join(bad)}")
+    if duties and role != "staff":
+        raise HTTPException(422, "Duties are for staff logins. Leaders and teachers already have what their role needs")
+    return sorted(set(duties))
+
+
+@router.put("/staff/{membership_id}/duties")
+def set_duties(membership_id: int, body: DutiesIn, ctx: Ctx = Depends(require(*ADMIN))):
+    m = ctx.get(Membership, membership_id)
+    if m.role not in STAFF:
+        raise HTTPException(404, "Membership not found")
+    before, m.duties = m.duties or [], _duties(m.role, body.duties)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.duties", "membership", m.id, before=before, after=m.duties)
+    ctx.db.commit()
+    return {"membership_id": m.id, "duties": m.duties}
 
 
 class StaffIn(BaseModel):
@@ -438,6 +468,7 @@ class StaffIn(BaseModel):
     email: str | None = None
     role: str = Field(pattern="^(principal|deputy|bursar|teacher|staff|director)$")
     password: str = Field(min_length=8)
+    duties: list[str] = Field(default_factory=list)
 
 
 @router.post("/staff")
@@ -455,9 +486,9 @@ def add_staff(body: StaffIn, ctx: Ctx = Depends(require(*ADMIN))):
         user.password_hash, user.password_tenant_id = hash_password(body.password), ctx.tenant_id
     else:
         own_password = True
-    m = Membership(user_id=user.id, tenant_id=ctx.tenant_id, role=body.role)
+    m = Membership(user_id=user.id, tenant_id=ctx.tenant_id, role=body.role, duties=_duties(body.role, body.duties))
     ctx.db.add(m)
-    audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.added", "user", user.id, role=body.role)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.added", "user", user.id, role=body.role, duties=m.duties)
     _commit(ctx, "This person already has that role, or the email is taken")
     return {"membership_id": m.id, "user_id": user.id, "own_password": own_password}
 

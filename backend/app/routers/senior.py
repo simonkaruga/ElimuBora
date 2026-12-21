@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from ..deps import ADMIN, STAFF, Ctx, require
+from ..deps import ADMIN, RESULTS, STAFF, Ctx, require
 from ..models import Grade, Learner, Subject, SubjectChoice, SubjectOffer
 from ..util import audit
 from .admissions import PATHWAYS
@@ -173,7 +173,7 @@ def my_out(ctx: Ctx, l: Learner) -> dict:
 
 
 @router.get("/choices")
-def list_choices(grade_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*STAFF))):
+def list_choices(grade_id: int, stream_id: int | None = None, ctx: Ctx = Depends(require(*RESULTS))):
     ctx.get(Grade, grade_id)
     q = select(Learner).where(Learner.tenant_id == ctx.tenant_id, Learner.grade_id == grade_id,
                               Learner.status == "active")

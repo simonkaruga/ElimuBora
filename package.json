@@ -1,0 +1,9 @@
+{
+  "name": "elimubora",
+  "private": true,
+  "description": "Runs the backend and frontend together for local development. No dependencies here: each app keeps its own.",
+  "scripts": {
+    "start": "./dev.sh",
+    "dev": "./dev.sh"
+  }
+}

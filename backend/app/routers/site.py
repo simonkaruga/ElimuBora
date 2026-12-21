@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import ADMIN, Ctx, require
-from ..models import SchoolLogo, SitePost, Tenant
+from ..models import SchoolCover, SchoolLogo, SitePost, Tenant
 from ..services import antivirus
 from ..services.files import PHOTO_TYPES
 from ..util import audit, now
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/site", tags=["school website"])
 public = APIRouter(prefix="/api/public/schools", tags=["school website"])
 
 LOGO_MAX = 300 * 1024
+COVER_MAX = 900 * 1024
 COLOUR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -29,9 +30,15 @@ def logo_url(db: Session, t: Tenant) -> str | None:
     return f"/api/public/schools/{t.slug}/logo?v={int(at.timestamp())}" if at else None
 
 
+def cover_url(db: Session, t: Tenant) -> str | None:
+    at = db.scalar(select(SchoolCover.updated_at).where(SchoolCover.tenant_id == t.id))
+    return f"/api/public/schools/{t.slug}/cover?v={int(at.timestamp())}" if at else None
+
+
 def brand(db: Session, t: Tenant) -> dict:
-    """For the signed-in portal: the school's colour and logo, if it set them."""
-    return {"slug": t.slug, "brand_colour": (t.settings or {}).get("brand_colour"), "logo": logo_url(db, t)}
+    """For the signed-in portal: the school's colour, logo and cover photo, if it set them."""
+    return {"slug": t.slug, "brand_colour": (t.settings or {}).get("brand_colour"), "logo": logo_url(db, t),
+            "cover": cover_url(db, t)}
 
 
 def _website(t: Tenant) -> dict:
@@ -44,15 +51,20 @@ def _post(p: SitePost) -> dict:
     return {"id": p.id, "title": p.title, "body": p.body, "published": p.published, "created_at": p.created_at}
 
 
-def _read_logo(up: UploadFile) -> tuple[str, bytes]:
-    data = up.file.read(LOGO_MAX + 1)
-    if len(data) > LOGO_MAX:
-        raise HTTPException(413, "The logo is too large (300 KB at most). The page shrinks it before sending.")
+def _read_image(up: UploadFile, what: str, most: int) -> tuple[str, bytes]:
+    data = up.file.read(most + 1)
+    if len(data) > most:
+        raise HTTPException(413, f"The {what} is too large ({most // 1024} KB at most). The page shrinks it before "
+                                 "sending.")
     for ctype, magic in PHOTO_TYPES.items():
         if data.startswith(magic) and (ctype != "image/webp" or data[8:12] == b"WEBP"):
-            antivirus.check("The logo", data)
+            antivirus.check(f"The {what}", data)
             return ctype, data
-    raise HTTPException(422, "Use a PNG, JPG or WebP logo")
+    raise HTTPException(422, f"Use a PNG, JPG or WebP {what}")
+
+
+def _read_logo(up: UploadFile) -> tuple[str, bytes]:
+    return _read_image(up, "logo", LOGO_MAX)
 
 
 # ------------------------------------------------------------------------------------------- the head's
@@ -104,6 +116,34 @@ def delete_logo(ctx: Ctx = Depends(require(*ADMIN))):
     if logo:
         ctx.db.delete(logo)
         audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.logo_removed", "tenant", ctx.tenant_id)
+        ctx.db.commit()
+    return brand(ctx.db, ctx.tenant)
+
+
+@router.put("/cover")
+def put_cover(file: UploadFile = File(...), ctx: Ctx = Depends(require(*ADMIN))):
+    ctype, data = _read_image(file, "cover photo", COVER_MAX)
+    cover = ctx.db.scalar(select(SchoolCover).where(SchoolCover.tenant_id == ctx.tenant_id).with_for_update())
+    if cover is None:
+        cover = SchoolCover(tenant_id=ctx.tenant_id)
+        ctx.db.add(cover)
+    cover.content_type, cover.size, cover.data, cover.uploaded_by, cover.updated_at = (
+        ctype, len(data), data, ctx.user.id, now())
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.cover", "tenant", ctx.tenant_id, size=len(data))
+    try:
+        ctx.db.commit()
+    except IntegrityError:
+        ctx.db.rollback()
+        raise HTTPException(409, "Someone else just changed the cover photo. Try again.")
+    return brand(ctx.db, ctx.tenant)
+
+
+@router.delete("/cover")
+def delete_cover(ctx: Ctx = Depends(require(*ADMIN))):
+    cover = ctx.db.scalar(select(SchoolCover).where(SchoolCover.tenant_id == ctx.tenant_id))
+    if cover:
+        ctx.db.delete(cover)
+        audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.cover_removed", "tenant", ctx.tenant_id)
         ctx.db.commit()
     return brand(ctx.db, ctx.tenant)
 
@@ -183,8 +223,14 @@ def school_site(slug: str, db: Session = Depends(get_db)):
     return {"name": t.name, "slug": t.slug, "county": t.county, "kind": t.kind, "phone": t.phone,
             "email": t.email, "address": t.address, "motto": w["motto"], "about": w["about"],
             "highlights": w["highlights"], "brand_colour": (t.settings or {}).get("brand_colour"),
-            "logo": logo_url(db, t), "admissions_open": admission_settings(t)["open"],
+            "logo": logo_url(db, t), "cover": cover_url(db, t), "admissions_open": admission_settings(t)["open"],
             "posts": [{"id": p.id, "title": p.title, "body": p.body, "created_at": p.created_at} for p in posts]}
+
+
+def _public_image(row) -> Response:
+    return Response(row.data, media_type=row.content_type, headers={
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'",
+        "Cache-Control": "public, max-age=86400"})  # the address changes with each new picture
 
 
 @public.get("/{slug}/logo")
@@ -193,6 +239,13 @@ def school_logo(slug: str, db: Session = Depends(get_db)):
     logo = db.scalar(select(SchoolLogo).where(SchoolLogo.tenant_id == t.id))
     if logo is None:
         raise HTTPException(404, "This school has no logo")
-    return Response(logo.data, media_type=logo.content_type, headers={
-        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'",
-        "Cache-Control": "public, max-age=86400"})  # the address changes with each new logo
+    return _public_image(logo)
+
+
+@public.get("/{slug}/cover")
+def school_cover(slug: str, db: Session = Depends(get_db)):
+    t = _school(db, slug)
+    cover = db.scalar(select(SchoolCover).where(SchoolCover.tenant_id == t.id))
+    if cover is None:
+        raise HTTPException(404, "This school has no cover photo")
+    return _public_image(cover)

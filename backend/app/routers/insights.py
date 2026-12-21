@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..db import set_tenant
-from ..deps import ADMIN, STAFF, Ctx, get_ctx, require
+from ..deps import ADMIN, INSIGHT, STAFF, Ctx, get_ctx, require
 from ..models import (AttendanceRecord, Branch, Enrollment, Exam, FeeStructure, Grade, Guardian, Invoice, Learner,
                       LearnerGuardian, Mark, Membership, Payment, QuizAttempt, Stream, Subject, Submission, Term)
 from ..services import ai, balances
@@ -277,7 +277,7 @@ def claude_question(ctx: Ctx, text: str) -> QueryIn | None:
 
 
 @router.post("/api/insights/ask")
-def ask(body: AskIn, ctx: Ctx = Depends(require(*STAFF))):
+def ask(body: AskIn, ctx: Ctx = Depends(require(*INSIGHT))):
     f, by = claude_question(ctx, body.question), "claude"
     ctx.db.commit()  # the usage count
     said = describe(ctx, f) if f else []
@@ -293,7 +293,7 @@ def ask(body: AskIn, ctx: Ctx = Depends(require(*STAFF))):
 
 
 @router.post("/api/insights/query")
-def query(body: QueryIn, ctx: Ctx = Depends(require(*STAFF))):
+def query(body: QueryIn, ctx: Ctx = Depends(require(*INSIGHT))):
     rows = run_query(ctx, body)
     return {"count": len(rows), "learners": rows}
 
@@ -301,7 +301,7 @@ def query(body: QueryIn, ctx: Ctx = Depends(require(*STAFF))):
 # ----------------------------------------------------------------------------------------------- early warnings
 
 @router.get("/api/insights/early-warnings")
-def early_warnings(min_signals: int = 2, grade_id: int | None = None, ctx: Ctx = Depends(require(*STAFF))):
+def early_warnings(min_signals: int = 2, grade_id: int | None = None, ctx: Ctx = Depends(require(*INSIGHT))):
     """Learners showing several warning signs at once: the ones a class teacher should call about this week."""
     q = select(Learner).where(Learner.tenant_id == ctx.tenant_id, Learner.status == "active")
     if grade_id:
@@ -335,7 +335,7 @@ def early_warnings(min_signals: int = 2, grade_id: int | None = None, ctx: Ctx =
 # ----------------------------------------------------------------------------------------------- trends
 
 @router.get("/api/insights/trends")
-def trends(ctx: Ctx = Depends(require(*STAFF))):
+def trends(ctx: Ctx = Depends(require(*INSIGHT))):
     db, tid, today = ctx.db, ctx.tenant_id, date.today()
     terms = list(db.scalars(select(Term).where(Term.tenant_id == tid, Term.start_date <= today)
                             .order_by(Term.start_date.desc()).limit(6)))[::-1]

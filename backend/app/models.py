@@ -100,6 +100,9 @@ class Membership(Base):
     tenant_id: Mapped[int] = tenant_fk()
     branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"))
     role: Mapped[str] = mapped_column(String(20))
+    # What a general "staff" login is for (deps.DUTIES): the nurse opens health records, the office the learner
+    # register export. A guard, cook or driver has none, and so sees neither.
+    duties: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     user: Mapped[User] = relationship(back_populates="memberships")
     tenant: Mapped[Tenant] = relationship()
@@ -994,6 +997,8 @@ class RouteStop(Base):
     sequence: Mapped[int] = mapped_column(Integer, default=1)
     pickup_time: Mapped[str | None] = mapped_column(String(10))
     fee_cents: Mapped[int | None] = mapped_column(BigInteger)  # overrides the route fee when set
+    lat: Mapped[float | None] = mapped_column(Float)  # where the stop is, so parents see how near the bus is
+    lng: Mapped[float | None] = mapped_column(Float)
     route: Mapped[Route] = relationship(back_populates="stops")
 
 
@@ -2102,4 +2107,74 @@ class LessonPlan(Base):
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- scanners: fingerprint, face and cards
+
+class GateDevice(Base):
+    """A fingerprint, face or card scanner. kind: zkteco (pushes scans by itself, known by its serial number) |
+    reader (a card reader or other system posting to /api/gate/punch with its key). direction: in | out | auto (a
+    person's first scan of the day is in, the next out, and so on)."""
+
+    __tablename__ = "gate_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(10))
+    serial_no: Mapped[str | None] = mapped_column(String(40), unique=True)
+    key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    direction: Mapped[str] = mapped_column(String(4), default="auto")
+    allowed_ip: Mapped[str | None] = mapped_column(String(45))  # only scans from this address, when set
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ip: Mapped[str | None] = mapped_column(String(45))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GateTag(Base):
+    """A card number or a scanner's user ID, linked to a learner or a staff member. Without a tag, an ID that is an
+    admission number or a staff number is taken to be that person."""
+
+    __tablename__ = "gate_tags"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    code: Mapped[str] = mapped_column(String(40))
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    staff_id: Mapped[int | None] = mapped_column(ForeignKey("staff_profiles.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GateScan(Base):
+    """One scan: someone came in or went out. code is kept even when it matched nobody, so the office can link it.
+    method: fingerprint | face | card | pin | typed | other."""
+
+    __tablename__ = "gate_scans"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", "at"),)  # a scanner that sends a scan twice is harmless
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("gate_devices.id", ondelete="SET NULL"))
+    code: Mapped[str] = mapped_column(String(40))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    direction: Mapped[str] = mapped_column(String(4))
+    method: Mapped[str] = mapped_column(String(12), default="other")
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    staff_id: Mapped[int | None] = mapped_column(ForeignKey("staff_profiles.id", ondelete="CASCADE"), index=True)
+    scanned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SchoolCover(Base):
+    """A wide photo of the school: the top of the dashboard and of the school's website. Public, like the logo."""
+
+    __tablename__ = "school_covers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), unique=True)
+    content_type: Mapped[str] = mapped_column(String(40))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

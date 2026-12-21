@@ -1,5 +1,5 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { api, Json } from "../api";
+import { api, Json, pageGet } from "../api";
 import { kes } from "../format";
 
 export function Page({ title, sub, actions, children }: { title: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
@@ -119,15 +119,17 @@ export function useApi<T = Json>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null); // showing the copy kept on this device
   const seq = useRef(0);
   const load = useCallback(async () => {
     if (!path) return;
     const n = ++seq.current;
     setLoading(true);
     try {
-      const d = await api<T>(path);
+      const r = await pageGet<T>(path);
       if (n === seq.current) {
-        setData(d);
+        setData(r.data);
+        setSavedAt(r.savedAt);
         setError(null);
       }
     } catch (e) {
@@ -140,7 +142,7 @@ export function useApi<T = Json>(path: string | null, deps: unknown[] = []) {
   useEffect(() => {
     load();
   }, [load]);
-  return { data, error, loading, reload: load, setData };
+  return { data, error, loading, reload: load, setData, savedAt };
 }
 
 let toastTimer: number | undefined;

@@ -24,7 +24,8 @@ def _lifetime(role: str) -> timedelta:
 
 
 def _membership_out(m: Membership) -> dict:
-    return {"membership_id": m.id, "tenant_id": m.tenant_id, "school": m.tenant.name, "role": m.role}
+    return {"membership_id": m.id, "tenant_id": m.tenant_id, "school": m.tenant.name, "role": m.role,
+            "duties": m.duties or []}
 
 
 def _session(user: User, memberships: list[Membership], amr: str) -> dict:

@@ -88,6 +88,8 @@ class StopIn(BaseModel):
     name: str
     pickup_time: str | None = None
     fee_cents: int | None = Field(None, ge=0)
+    lat: float | None = Field(None, ge=-5, le=5)  # Kenya lies between about 5 S and 5 N
+    lng: float | None = Field(None, ge=33, le=42.5)
 
 
 class RouteIn(BaseModel):
@@ -105,7 +107,7 @@ def route_out(ctx: Ctx, r: Route) -> dict:
             "capacity": r.vehicle.capacity if r.vehicle else None, "term_fee_cents": r.term_fee_cents,
             "is_active": r.is_active, "riders": riders,
             "stops": [{"id": s.id, "name": s.name, "sequence": s.sequence, "pickup_time": s.pickup_time,
-                       "fee_cents": s.fee_cents} for s in r.stops]}
+                       "fee_cents": s.fee_cents, "lat": s.lat, "lng": s.lng} for s in r.stops]}
 
 
 @router.get("/routes")
@@ -119,12 +121,34 @@ def _save_stops(ctx: Ctx, r: Route, stops: list[StopIn]) -> None:
     new = []
     for i, s in enumerate(stops, start=1):
         existing = keep.pop(s.name.strip().lower(), None)  # keep ids so riders stay on their stop
+        if (s.lat is None) != (s.lng is None):
+            raise HTTPException(422, f"Give both latitude and longitude for {s.name.strip()}, or neither")
         if existing:
             existing.sequence, existing.pickup_time, existing.fee_cents = i, s.pickup_time, s.fee_cents
+            existing.lat, existing.lng = s.lat, s.lng
             new.append(existing)
         else:
-            new.append(RouteStop(name=s.name.strip(), sequence=i, pickup_time=s.pickup_time, fee_cents=s.fee_cents))
+            new.append(RouteStop(name=s.name.strip(), sequence=i, pickup_time=s.pickup_time, fee_cents=s.fee_cents,
+                                 lat=s.lat, lng=s.lng))
     r.stops = new
+
+
+class HereIn(BaseModel):
+    lat: float = Field(ge=-5, le=5)
+    lng: float = Field(ge=33, le=42.5)
+
+
+@router.put("/routes/{route_id}/stops/{stop_id}/location")
+def stop_here(route_id: int, stop_id: int, body: HereIn, ctx: Ctx = Depends(require(*STAFF))):
+    """Standing at the stop: save where it is from this phone, so parents see how near the bus is."""
+    r = ctx.get(Route, route_id)
+    stop = next((s for s in r.stops if s.id == stop_id), None)
+    if stop is None:
+        raise HTTPException(404, "No such stop on this route")
+    stop.lat, stop.lng = round(body.lat, 5), round(body.lng, 5)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "route.stop_located", "route", r.id, stop=stop.name)
+    ctx.db.commit()
+    return {"ok": True}
 
 
 @router.post("/routes")

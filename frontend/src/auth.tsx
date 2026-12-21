@@ -9,9 +9,9 @@ export type Billing = {
 
 export type Me = {
   user: { id: number; full_name: string; phone: string; email: string | null };
-  active: { membership_id: number; tenant_id: number; school: string; role: string };
+  active: { membership_id: number; tenant_id: number; school: string; role: string; duties?: string[] };
   memberships: { membership_id: number; tenant_id: number; school: string; role: string }[];
-  school: { id: number; name: string; kind: string; paybill: string | null; slug?: string; brand_colour?: string | null; logo?: string | null };
+  school: { id: number; name: string; kind: string; paybill: string | null; slug?: string; brand_colour?: string | null; logo?: string | null; cover?: string | null };
   billing?: Billing;
   security?: { mfa_enabled: boolean; signed_in_with: string | null; mfa_required: boolean };
   support?: { id: number; reason: string; ends_at: string };
@@ -72,6 +72,8 @@ export const useAuth = () => useContext(AuthCtx);
 /** Is a feature in the school's plan? (An older cached session has no list: assume yes, the API decides.) */
 export const has = (me: Me | null, feature?: string) => !feature || !me?.billing || me.billing.features.includes(feature);
 export const can = (me: Me | null, ...roles: string[]) => !!me && roles.includes(me.active.role);
+/** A general staff login the head gave this duty: "nurse" (sick bay, health notes) or "office" (learner register). */
+export const duty = (me: Me | null, d: string) => !!me && me.active.role === "staff" && !!me.active.duties?.includes(d);
 export const FINANCE = ["director", "principal", "bursar"];
 export const ADMIN = ["director", "principal"];
 export const ACADEMIC = ["director", "principal", "deputy", "teacher"];

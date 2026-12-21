@@ -49,6 +49,30 @@ def test_a_logo_must_be_a_small_image(school):
     upload(school, PNG + b"\0" * 300 * 1024, expect=413)
 
 
+def test_cover_photo_heads_the_dashboard_and_the_website(school, client):
+    slug = school.get("/api/auth/me")["school"]["slug"]
+    assert school.get("/api/auth/me")["school"]["cover"] is None
+    jpg = b"\xff\xd8\xff\xe0" + b"\0" * 400
+    r = school.c.put("/api/site/cover", headers=school.h, files={"file": ("cover.jpg", jpg, "image/jpeg")})
+    assert r.status_code == 200, r.text
+    url = r.json()["cover"]
+    assert url.startswith(f"/api/public/schools/{slug}/cover?v=")
+    assert school.get("/api/auth/me")["school"]["cover"] == url
+    got = client.get(url)  # public, like the logo: the website shows it to visitors
+    assert got.status_code == 200 and got.content == jpg and got.headers["content-type"] == "image/jpeg"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    big = b"\xff\xd8\xff\xe0" + b"\0" * (900 * 1024)
+    assert school.c.put("/api/site/cover", headers=school.h,
+                        files={"file": ("c.jpg", big, "image/jpeg")}).status_code == 413
+    assert school.c.put("/api/site/cover", headers=school.h,
+                        files={"file": ("c.svg", b"<svg/>", "image/svg+xml")}).status_code == 422
+    _, teacher, _ = staff(school, client, "Tr Cover", "teacher")
+    assert teacher.c.put("/api/site/cover", headers=teacher.h,
+                         files={"file": ("c.jpg", jpg, "image/jpeg")}).status_code == 403
+    assert school.c.delete("/api/site/cover", headers=school.h).json()["cover"] is None
+    assert client.get(url).status_code == 404
+
+
 def test_only_the_head_changes_the_brand_and_website(school, client):
     _, teacher, _ = staff(school, client, "Tess Teacher")
     for method, url, body in (("put", "/api/site/brand", {"brand_colour": "#000000"}),

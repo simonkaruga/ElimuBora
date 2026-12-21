@@ -1,7 +1,7 @@
 import { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-const COMPANY = "Avinaya";
+const COMPANY = "Avinaya Solutions Ltd";
 const PHONE = "+254797033513";
 const PHONE_SHOWN = "0797 033 513";
 const UPDATED = "21 December 2026";

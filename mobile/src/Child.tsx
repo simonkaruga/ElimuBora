@@ -158,12 +158,21 @@ function Week({ t }: { t: Json | null }) {
   })}</>;
 }
 
+/** "Near Donholm, 1 stop and about 2.3 km from your stop." */
+function nearText(n: Json): string {
+  if (n.km_to_yours == null) return `Near ${n.stop}.`;
+  if (n.km_to_yours < 0.3) return `Near ${n.stop}, at your stop.`;
+  const stops = n.stops_away ? `${n.stops_away} stop${n.stops_away > 1 ? "s" : ""} and ` : "";
+  return `Near ${n.stop}, ${stops}about ${n.km_to_yours} km from your stop.`;
+}
+
 function Bus({ b }: { b: Json }) {
   const said = (t: Json) => t.state === "missed" ? "Was not on the bus"
     : [t.boarded_at && `Got on ${clock(t.boarded_at)}`, t.dropped_at && `${t.direction === "morning" ? "At school" : "Got off"} ${clock(t.dropped_at)}`].filter(Boolean).join(", ");
   return <>
     {b.live ? <Card style={{ gap: 10, backgroundColor: c.brandSoft, borderColor: c.brandLine }}>
       <Text style={{ color: c.brandDark, fontSize: 15 }}>The bus ({b.live.direction === "morning" ? "to school" : "home"}) was last seen at {clock(b.live.seen_at)}.</Text>
+      {b.live.near ? <Text style={{ color: c.brandDark, fontSize: 15, fontWeight: "600" }}>{nearText(b.live.near)}</Text> : null}
       <Button title="Open the map" kind="plain" onPress={() => Linking.openURL(b.live.map_url)} />
     </Card> : null}
     <Card style={{ padding: 0 }}>

@@ -10,14 +10,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from ..deps import ADMIN, STAFF, Ctx, require
+from ..deps import ADMIN, Ctx, require, require_duty
 from ..models import ClinicVisit, ConductRecord, Exeat, Learner, Visitor
 from ..services import messaging
 from ..util import audit, now
 
 router = APIRouter(prefix="/api/welfare", tags=["welfare"])
 LEADERS = (*ADMIN, "deputy")
-HEALTH = (*LEADERS, "staff")  # the nurse has a staff login
+HEALTH = LEADERS  # and the nurse: a staff login with the "nurse" duty (deps.require_duty)
+READ_CONDUCT = (*LEADERS, "teacher")  # discipline is not for the bursar, the gate or the kitchen
 GATE = (*LEADERS, "staff", "teacher")
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
 
@@ -92,7 +93,7 @@ def add_conduct(body: ConductIn, ctx: Ctx = Depends(require(*LEADERS, "teacher")
 
 @router.get("/conduct")
 def list_conduct(learner_id: int | None = None, kind: str | None = None, status: str | None = None,
-                 days: int = 90, ctx: Ctx = Depends(require(*STAFF))):
+                 days: int = 90, ctx: Ctx = Depends(require(*READ_CONDUCT))):
     q = select(ConductRecord).where(ConductRecord.tenant_id == ctx.tenant_id)
     if learner_id:
         q = q.where(ConductRecord.learner_id == learner_id)
@@ -107,7 +108,7 @@ def list_conduct(learner_id: int | None = None, kind: str | None = None, status:
 
 
 @router.get("/conduct/summary")
-def conduct_summary(days: int = 90, ctx: Ctx = Depends(require(*STAFF))):
+def conduct_summary(days: int = 90, ctx: Ctx = Depends(require(*READ_CONDUCT))):
     """Who keeps coming up, and the categories this term: for the deputy's weekly meeting."""
     since = date.today() - timedelta(days=max(1, min(days, 3650)))
     base = select(ConductRecord).where(ConductRecord.tenant_id == ctx.tenant_id, ConductRecord.happened_on >= since)
@@ -165,7 +166,7 @@ def visit_out(ctx: Ctx, v: ClinicVisit) -> dict:
 
 
 @router.post("/clinic")
-def add_visit(body: VisitIn, ctx: Ctx = Depends(require(*HEALTH))):
+def add_visit(body: VisitIn, ctx: Ctx = Depends(require_duty(HEALTH, "nurse"))):
     l = _learner(ctx, body.learner_id)
     v = ClinicVisit(tenant_id=ctx.tenant_id, seen_by=ctx.user.id, **body.model_dump(exclude={"notify"}))
     ctx.db.add(v)
@@ -179,7 +180,7 @@ def add_visit(body: VisitIn, ctx: Ctx = Depends(require(*HEALTH))):
 
 
 @router.get("/clinic")
-def list_visits(learner_id: int | None = None, days: int = 30, ctx: Ctx = Depends(require(*HEALTH))):
+def list_visits(learner_id: int | None = None, days: int = 30, ctx: Ctx = Depends(require_duty(HEALTH, "nurse"))):
     q = select(ClinicVisit).where(ClinicVisit.tenant_id == ctx.tenant_id)
     if learner_id:
         q = q.where(ClinicVisit.learner_id == learner_id)

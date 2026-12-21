@@ -23,6 +23,30 @@ function Onboarding() {
   );
 }
 
+/** The school's own photo across the top of the dashboard; a classroom photo until the school adds one. */
+function SchoolBanner() {
+  const { me } = useAuth();
+  const s = me!.school;
+  const own = s.cover;
+  const head = can(me, "director", "principal");
+  const date = new Date().toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return (
+    <div className="school-banner">
+      {own
+        ? <img src={own} alt="" />
+        : <img src="/landing/class-writing-960.jpg" srcSet="/landing/class-writing-960.jpg 960w, /landing/class-writing-1920.jpg 1920w" sizes="(max-width: 900px) 100vw, 1100px" alt="" />}
+      <div className="school-banner-text">
+        {s.logo && <img className="school-banner-logo" src={s.logo} alt="" />}
+        <div>
+          <strong>{s.name}</strong>
+          <span>{date}</span>
+        </div>
+      </div>
+      {!own && head && <Link className="btn sm school-banner-add" to="/setup?tab=site">Use a photo of your school</Link>}
+    </div>
+  );
+}
+
 const METHOD: Record<string, string> = { mpesa: "M-Pesa", bank: "Bank deposit", eft: "Bank transfer", cash: "Cash", cheque: "Cheque", in_kind: "In kind", bursary: "Bursary", grant: "Grant", ecitizen: "eCitizen" };
 const short = (d: string) => new Date(d).toLocaleDateString("en-KE", { day: "numeric", month: "short" });
 const long = (d: string) => new Date(d).toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long" });
@@ -32,17 +56,18 @@ export default function Dashboard() {
   const { me } = useAuth();
   const { data: d, error } = useApi("/dashboard");
   if (!d) return <Loading error={error} />;
-  const fees = has(me, "fees");
+  const fees = has(me, "fees") && !!d.money; // the school's money: leaders and the bursar only
   const finance = can(me, ...FINANCE);
   const hour = new Date().getHours();
   const trend: Point[] = d.collections_trend.map((x: Json) => ({ key: x.day, label: short(x.day), value: x.amount_cents, tip: long(x.day) }));
   const att: Point[] = (d.attendance_trend || []).map((x: Json) => ({ key: x.day, label: short(x.day), value: x.rate, tip: `${long(x.day)} · ${x.marked} marked` }));
   const month = trend.reduce((a, x) => a + (x.value || 0), 0);
-  const paid = d.collected_term_cents, owed = d.outstanding_cents, whole = Math.max(1, paid + owed);
+  const paid = d.collected_term_cents || 0, owed = d.outstanding_cents || 0, whole = Math.max(1, paid + owed);
   const cap = d.capitation;
 
   return (
     <Page title={`Good ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}, ${me!.user.full_name.split(" ")[0]}`} sub={<>{d.term || "No current term"}, {d.learners.toLocaleString()} learners</>}>
+      <SchoolBanner />
       <Onboarding />
 
       {fees && <div className="card hero">
