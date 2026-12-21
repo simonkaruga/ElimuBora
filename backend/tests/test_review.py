@@ -194,11 +194,14 @@ def test_fee_income_accounts_never_collide_with_the_standard_ones(school):
     with SessionLocal() as db:
         t = tenant_id(school)
         ledger.ensure_standard_accounts(db, t)
-        vh = VoteHead(id=999, tenant_id=t, code="ZZZ", name="Number 999")
+        # an id ending in 999, so the old naming ("4" + id) would have clashed with 4999; 999 itself may already be
+        # taken when every test shares one database
+        vid = 999 if db.get(VoteHead, 999) is None else (db.scalar(select(func.max(VoteHead.id))) // 1000 + 1) * 1000 + 999
+        vh = VoteHead(id=vid, tenant_id=t, code="ZZZ", name=f"Number {vid}")
         db.add(vh)
         db.flush()
-        assert ledger.income_account_for(db, t, 999).code not in {c for c, *_ in ledger.STANDARD_ACCOUNTS}
-        assert db.scalar(select(func.count()).select_from(Account).where(Account.vote_head_id == 999)) == 1
+        assert ledger.income_account_for(db, t, vid).code not in {c for c, *_ in ledger.STANDARD_ACCOUNTS}
+        assert db.scalar(select(func.count()).select_from(Account).where(Account.vote_head_id == vid)) == 1
         db.rollback()
 
 

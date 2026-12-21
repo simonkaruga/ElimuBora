@@ -138,7 +138,9 @@ SQL
   elif [ -e "/backups/$name.dump.gpg" ]; then touch "/backups/$name.unchecked"; keep_one_failed; fi
   prune
   if [ -n "$err" ]; then say "FAILED: $err"; return 1; fi
-  say "good: $size bytes, $rows rows, restored and checked$([ $off = true ] && echo ', copied off-site' || true)"
+  copied=""
+  if [ "$off" = true ]; then copied=", copied off-site"; fi
+  say "good: $size bytes, $rows rows, restored and checked$copied"
 }
 
 pick() {  # the name (without .dump.gpg) of the backup the person means
