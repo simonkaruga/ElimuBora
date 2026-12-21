@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.models import BusTrip, EtimsInvoice, SalaryPayout, Tenant
+from app.routers.bus import today as bus_today  # trips are by the date in Kenya, not the server clock
 from app.services import ledger, payouts
 from app.util import now
 from tests.conftest import unique_phone
@@ -77,9 +78,9 @@ def test_parent_sees_the_bus_while_the_trip_runs(school, client):
     driver.post("/api/ops/bus/location", {"route_id": r["id"], "direction": "morning", "lat": 91, "lng": 0},
                 expect=422)
     # once the trip is finished the position is gone and cannot be sent
-    driver.post("/api/ops/bus/check", {"route_id": r["id"], "direction": "morning", "day": str(date.today()),
+    driver.post("/api/ops/bus/check", {"route_id": r["id"], "direction": "morning", "day": str(bus_today()),
                                        "learner_id": l["id"], "event": "boarded"})
-    driver.post("/api/ops/bus/finish", {"route_id": r["id"], "direction": "morning", "day": str(date.today())})
+    driver.post("/api/ops/bus/finish", {"route_id": r["id"], "direction": "morning", "day": str(bus_today())})
     driver.post("/api/ops/bus/location", {"route_id": r["id"], "direction": "morning", "lat": -1.3, "lng": 36.8},
                 expect=409)
     assert parent.get(f"/api/parent/children/{l['id']}/bus")["live"] is None
