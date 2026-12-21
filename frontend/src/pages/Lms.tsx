@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { api, Json } from "../api";
 import { ACADEMIC, can, useAuth } from "../auth";
+import { LessonPlans } from "../components/LessonPlans";
 import { Files, PickFiles, upload, UploadButton } from "../components/Files";
 import { Bank, BankPicker, blankQ, Q, QuestionEditor, toApi, toForm } from "../components/Questions";
 import { Alert, Badge, Card, Empty, Field, Loading, Meter, Modal, Page, Stat, Tabs, toast, useAction, useApi, useForm } from "../components/ui";
 import { date, dateTime, fileSize, today } from "../format";
 import { allStreams, Grade, useLookups } from "../lookups";
 
-type Tab = "homework" | "quizzes" | "bank" | "notes" | "logins" | "space";
+type Tab = "homework" | "quizzes" | "plans" | "bank" | "notes" | "logins" | "space";
 
 /** Grade / stream / subject picker used by every LMS form. */
 function Scope({ grades, f, set }: { grades: Grade[]; f: Json; set: (k: string, v: Json) => void }) {
@@ -48,9 +49,10 @@ export default function Lms() {
   return (
     <Page title="Learning" sub="Homework, online quizzes and notes for learners; parents see them too"
       actions={<select value={grade} onChange={(e) => setGrade(e.target.value)}><option value="">All grades</option>{lk.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>}>
-      <Tabs value={tab} onChange={setTab} tabs={[["homework", "Homework"], ["quizzes", "Quizzes"], ["bank", "Question bank"], ["notes", "Notes & files"], ["logins", "Learner logins"], ["space", "File space"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["homework", "Homework"], ["quizzes", "Quizzes"], ...(can(me, ...ACADEMIC) ? [["plans", "Lesson plans"] as [Tab, string]] : []), ["bank", "Question bank"], ["notes", "Notes & files"], ["logins", "Learner logins"], ["space", "File space"]]} />
       {tab === "homework" && <Homework grades={lk.grades} grade={grade} />}
       {tab === "quizzes" && <Quizzes grades={lk.grades} grade={grade} />}
+      {tab === "plans" && can(me, ...ACADEMIC) && <LessonPlans grades={lk.grades} grade={grade} />}
       {tab === "bank" && <Bank grade={grade} canEdit={can(me, ...ACADEMIC)} />}
       {tab === "notes" && <Notes grades={lk.grades} grade={grade} />}
       {tab === "logins" && <Logins grades={lk.grades} />}

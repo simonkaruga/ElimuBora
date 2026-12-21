@@ -100,7 +100,7 @@ function ChildView({ child, paybill, onBack, onPay }: { child: Json; paybill?: s
           ))}</tbody></table>
         </Card>
       ) : <Empty>Loading…</Empty>)}
-      {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" />) : <Empty>Loading…</Empty>)}
+      {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" logo={me?.school?.logo} />) : <Empty>Loading…</Empty>)}
       {tab === "attendance" && (att ? (
         <Card pad={false}>{att.length === 0 ? <Empty>No attendance yet.</Empty> : <table><tbody>{att.map((a) => <tr key={a.day}><td>{date(a.day)}</td><td><Status s={a.status} /></td></tr>)}</tbody></table>}</Card>
       ) : <Empty>Loading…</Empty>)}

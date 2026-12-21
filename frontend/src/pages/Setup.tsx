@@ -6,7 +6,7 @@ import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Tabs, useAction
 import { date } from "../format";
 import { invalidateLookups, useLookups } from "../lookups";
 
-type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription" | "access";
+type Tab = "school" | "site" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription" | "access";
 
 export default function Setup() {
   const { me } = useAuth();
@@ -17,8 +17,9 @@ export default function Setup() {
   const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
-      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
+      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"]] as [Tab, string][]).concat(admin ? [["site", "Brand & website"]] : []).concat([["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
       {tab === "school" && <School />}
+      {tab === "site" && admin && <Site />}
       {tab === "calendar" && <Calendar />}
       {tab === "grades" && <Grades />}
       {tab === "voteheads" && <VoteHeads />}
@@ -506,5 +507,112 @@ function PayoutKeys() {
             <button className="btn ghost" onClick={() => setEdit(false)}>Cancel</button></div></>}
       </div>
     </Card>
+  );
+}
+
+/** Shrink a logo to at most 512 px, keeping a transparent background, so it stays well under 300 KB. */
+async function logoFile(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 512 / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const as = (type: string, q?: number) => new Promise<Blob>((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error("Could not read that image"))), type, q));
+  const png = await as("image/png");
+  return png.size <= 280 * 1024 ? png : as("image/webp", 0.9);
+}
+
+const RED = "#a3172c";
+
+function Site() {
+  const { refresh } = useAuth();
+  const { data, reload } = useApi("/site");
+  const { busy, run } = useAction();
+  const [colour, setColour] = useState<string | null>(null);
+  const [w, setW] = useState<Json | null>(null);
+  const [post, setPost] = useState<Json | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    setColour(data.brand_colour || RED);
+    setW({ ...data.website, highlights: data.website.highlights.join("\n") });
+  }, [data]);
+  if (!data || !w || colour === null) return <Loading />;
+  const link = `${location.origin}/s/${data.slug}`;
+  const pick = (file?: File) => file && run(async () => {
+    const form = new FormData();
+    const blob = await logoFile(file);
+    form.append("file", blob, blob.type === "image/png" ? "logo.png" : "logo.webp");
+    await api("/site/logo", { method: "PUT", form });
+    reload(); refresh();
+  }, "Logo saved");
+  const saveColour = (c: string | null) => run(async () => { await api("/site/brand", { method: "PUT", body: { brand_colour: c } }); reload(); refresh(); }, "Colour saved");
+  const saveSite = (published: boolean) => run(async () => {
+    await api("/site/website", { method: "PUT", body: { published, motto: w.motto, about: w.about, highlights: String(w.highlights).split("\n").map((h) => h.trim()).filter(Boolean) } });
+    reload();
+  }, published ? "Website published" : "Website saved");
+  const savePost = () => run(async () => {
+    const body = { title: post.title, body: post.body, published: post.published };
+    await api(post.id ? `/site/posts/${post.id}` : "/site/posts", { method: post.id ? "PUT" : "POST", body });
+    setPost(null); reload();
+  }, post?.id ? "News updated" : "News added");
+  return (
+    <div className="grid g2">
+      <Card title="Logo and colour">
+        <div className="form">
+          <div className="brand-preview">
+            {data.logo ? <img src={data.logo} alt="School logo" /> : <span className="muted small">No logo yet</span>}
+            <div className="toolbar">
+              <label className="btn sm">{data.logo ? "Change logo" : "Add logo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} /></label>
+              {data.logo && <button className="btn sm ghost" disabled={busy} onClick={() => run(async () => { await api("/site/logo", { method: "DELETE" }); reload(); refresh(); }, "Logo removed")}>Remove</button>}
+            </div>
+          </div>
+          <p className="muted small" style={{ margin: 0 }}>A PNG with a clear background looks best. It shows at the top of the portal, on report cards, receipts and the school website.</p>
+          <Field label="School colour" hint="Buttons, links and the menu take this colour. A light colour is darkened so text on it stays readable.">
+            <div className="row" style={{ gap: 8 }}>
+              <input type="color" value={colour} onChange={(e) => setColour(e.target.value)} style={{ width: 52, padding: 2, height: 40 }} aria-label="Pick a colour" />
+              <input value={colour} onChange={(e) => setColour(e.target.value)} maxLength={7} style={{ width: 110 }} aria-label="Colour code" />
+              <button className="btn sm primary" disabled={busy || !/^#[0-9a-f]{6}$/i.test(colour)} onClick={() => saveColour(colour.toLowerCase() === RED ? null : colour)}>Save colour</button>
+              {data.brand_colour && <button className="btn sm ghost" disabled={busy} onClick={() => saveColour(null)}>Use ElimuBora red</button>}
+            </div>
+          </Field>
+        </div>
+      </Card>
+      <Card title="School website" actions={w.published ? <Badge tone="green">Published</Badge> : <Badge>Not published</Badge>}>
+        <div className="form">
+          <p className="muted small" style={{ margin: 0 }}>A free page for your school at <a href={link} target="_blank" rel="noreferrer">{link}</a>, with your logo, contacts, news{data.admissions_open ? " and the online application form" : ". Open online admissions to add an Apply button"}.</p>
+          <Field label="Motto"><input value={w.motto} maxLength={160} onChange={(e) => setW({ ...w, motto: e.target.value })} /></Field>
+          <Field label="About the school" hint="Who you are, the levels you teach, what makes the school special"><textarea rows={6} value={w.about} maxLength={4000} onChange={(e) => setW({ ...w, about: e.target.value })} /></Field>
+          <Field label="Highlights" hint="One per line, up to 8. For example: CBE from PP1 to Grade 9"><textarea rows={4} value={w.highlights} onChange={(e) => setW({ ...w, highlights: e.target.value })} /></Field>
+          <div className="toolbar">
+            {w.published
+              ? <><button className="btn primary" disabled={busy} onClick={() => saveSite(true)}>Save changes</button><button className="btn" disabled={busy} onClick={() => saveSite(false)}>Take website down</button></>
+              : <><button className="btn primary" disabled={busy || !w.about.trim()} onClick={() => saveSite(true)}>Publish website</button><button className="btn" disabled={busy} onClick={() => saveSite(false)}>Save without publishing</button></>}
+          </div>
+        </div>
+      </Card>
+      <Card title="News on the website" actions={<button className="btn sm primary" onClick={() => setPost({ title: "", body: "", published: true })}>Add news</button>}>
+        {data.posts.length === 0 ? <Empty>No news yet. Add sports days, open days, results and term dates.</Empty> : (
+          <table><tbody>{data.posts.map((p: Json) => (
+            <tr key={p.id}>
+              <td><strong>{p.title}</strong><div className="muted small">{date(p.created_at)}{!p.published && " · hidden"}</div></td>
+              <td className="num" style={{ whiteSpace: "nowrap" }}>
+                <button className="btn sm" onClick={() => setPost(p)}>Edit</button>{" "}
+                <button className="btn sm ghost" disabled={busy} onClick={() => confirm(`Delete “${p.title}”?`) && run(async () => { await api(`/site/posts/${p.id}`, { method: "DELETE" }); reload(); }, "News deleted")}>Delete</button>
+              </td>
+            </tr>))}</tbody></table>
+        )}
+      </Card>
+      {post && (
+        <Modal title={post.id ? "Edit news" : "Add news"} onClose={() => setPost(null)}
+          footer={<><button className="btn" onClick={() => setPost(null)}>Cancel</button><button className="btn primary" disabled={busy || post.title.trim().length < 2 || post.body.trim().length < 2} onClick={savePost}>{post.id ? "Save news" : "Add news"}</button></>}>
+          <div className="form">
+            <Field label="Title"><input value={post.title} maxLength={200} onChange={(e) => setPost({ ...post, title: e.target.value })} /></Field>
+            <Field label="Story"><textarea rows={8} value={post.body} maxLength={8000} onChange={(e) => setPost({ ...post, body: e.target.value })} /></Field>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={post.published} onChange={(e) => setPost({ ...post, published: e.target.checked })} /> Show on the website</label>
+          </div>
+        </Modal>
+      )}
+    </div>
   );
 }

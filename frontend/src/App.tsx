@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, outbox } from "./api";
+import { applyBrand } from "./brand";
 import { ACADEMIC, can, FINANCE, has, useAuth } from "./auth";
 import { Loading } from "./components/ui";
 import { Upgrade } from "./components/Upgrade";
 import Account from "./pages/Account";
 import Admissions from "./pages/Admissions";
 import Apply from "./pages/Apply";
+import SchoolSite from "./pages/SchoolSite";
 import Arrears from "./pages/Arrears";
 import Assets from "./pages/Assets";
 import Senior from "./pages/Senior";
@@ -191,6 +193,7 @@ function Shell() {
           <div className="row">
             <button className="btn sm menu-btn" onClick={() => setOpen(!open)} aria-label="Menu">☰</button>
             <div className="who">
+              {me.school.logo && <img className="school-logo" src={me.school.logo} alt="" />}
               <span className="avatar" aria-hidden="true">{me.user.full_name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span>
               <div>
                 <strong>{me.school.name}</strong>
@@ -304,11 +307,14 @@ function SupportBanner({ until, reason }: { until: string; reason: string }) {
 
 export default function App() {
   const { me, loading } = useAuth();
+  const colour = me?.school?.brand_colour;
+  useEffect(() => applyBrand(colour), [colour]);
   if (loading) return <Loading />;
   return (
     <Routes>
       <Route path="/platform/*" element={<Platform />} />
       <Route path="/apply/:slug" element={<Apply />} />
+      <Route path="/s/:slug" element={<SchoolSite />} />
       <Route path="/privacy" element={<Privacy />} />
       <Route path="/terms" element={<Terms />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />

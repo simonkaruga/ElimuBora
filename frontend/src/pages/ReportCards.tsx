@@ -26,7 +26,7 @@ export default function ReportCards() {
   if (printing && cards) return (
     <div>
       <div className="toolbar no-print" style={{ marginBottom: 16 }}><button className="btn primary" onClick={() => window.print()}>Print all</button><button className="btn" onClick={() => setPrinting(false)}>Back</button></div>
-      {cards.map((c: Json) => <div key={c.id} className="page-break"><ReportCardView rc={c} school={me!.school.name} /></div>)}
+      {cards.map((c: Json) => <div key={c.id} className="page-break"><ReportCardView rc={c} school={me!.school.name} logo={me!.school.logo} /></div>)}
     </div>
   );
   return (
@@ -81,11 +81,12 @@ function CommentCard({ rc, onChange, canEdit }: { rc: Json; onChange: () => void
   );
 }
 
-export function ReportCardView({ rc, school }: { rc: Json; school: string }) {
+export function ReportCardView({ rc, school, logo }: { rc: Json; school: string; logo?: string | null }) {
   const d = rc.data;
   return (
     <div className="card card-pad report-card" style={{ marginBottom: 16 }}>
       <div style={{ textAlign: "center", marginBottom: 12 }}>
+        {logo && <img className="doc-logo" src={logo} alt="" />}
         <h2>{school}</h2>
         <div>Learner progress report · {d.term.name} {d.term.year}</div>
       </div>

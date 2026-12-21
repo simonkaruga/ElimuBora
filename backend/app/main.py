@@ -9,7 +9,7 @@ from sqlalchemy import text
 from .config import get_settings, problems
 from . import migrate, worker
 from .db import SessionLocal, engine
-from .routers import (academics, account, accounting, admissions, assistant, attendance, auth, bank, bus, compliance, cover, dashboard, errors as error_reports,
+from .routers import (academics, plans, site, account, accounting, admissions, assistant, attendance, auth, bank, bus, compliance, cover, dashboard, errors as error_reports,
                       export, finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup,
                       timetable, senior, welfare, assets, etims)
 from .services import errors, system
@@ -56,10 +56,10 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
 
 for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
-          export.router, hr.router, accounting.router, ops.router, bus.router, lms.router, lms.auth_router, bank.router,
+          export.router, hr.router, accounting.router, ops.router, bus.router, plans.router, lms.router, lms.auth_router, bank.router,
           cover.router, timetable.router,  # cover first: its paths would otherwise match /timetable/{id}
           error_reports.router, assistant.router, insights.router, platform.router, platform.school_router, account.router, jobs.router,
-          admissions.public, admissions.router, senior.router, welfare.router, assets.router, etims.router):
+          admissions.public, admissions.router, site.router, site.public, senior.router, welfare.router, assets.router, etims.router):
     app.include_router(r)
 
 

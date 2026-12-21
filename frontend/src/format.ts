@@ -30,3 +30,10 @@ export const kesShort = (cents: number) => {
   const s = v >= 1e6 ? `${+(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e3 ? `${+(v / 1e3).toFixed(v >= 1e4 ? 0 : 1)}K` : `${Math.round(v)}`;
   return v ? `KES ${s}` : "0";
 };
+
+/** A Kenyan number as people write it: 254712345678 becomes 0712 345 678. Anything else is shown as given. */
+export function phone(p: string): string {
+  const d = p.replace(/\D/g, "");
+  const local = d.length === 12 && d.startsWith("254") ? `0${d.slice(3)}` : d.length === 10 && d.startsWith("0") ? d : null;
+  return local ? `${local.slice(0, 4)} ${local.slice(4, 7)} ${local.slice(7)}` : p;
+}

@@ -11,7 +11,7 @@ export type Me = {
   user: { id: number; full_name: string; phone: string; email: string | null };
   active: { membership_id: number; tenant_id: number; school: string; role: string };
   memberships: { membership_id: number; tenant_id: number; school: string; role: string }[];
-  school: { id: number; name: string; kind: string; paybill: string | null };
+  school: { id: number; name: string; kind: string; paybill: string | null; slug?: string; brand_colour?: string | null; logo?: string | null };
   billing?: Billing;
   security?: { mfa_enabled: boolean; signed_in_with: string | null; mfa_required: boolean };
   support?: { id: number; reason: string; ends_at: string };

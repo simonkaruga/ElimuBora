@@ -2,9 +2,11 @@ import { Link, useParams } from "react-router-dom";
 import { Alert, Loading, Status, useApi } from "../components/ui";
 import { dateTime, kes, label } from "../format";
 import { Json } from "../api";
+import { useAuth } from "../auth";
 
 export default function Receipt() {
   const { id } = useParams();
+  const { me } = useAuth();
   const { data: p, error } = useApi(`/finance/payments/${id}`);
   if (!p) return <Loading error={error} />;
   return (
@@ -18,6 +20,7 @@ export default function Receipt() {
       {p.status === "unmatched" && <Alert tone="warn">Not yet matched to a learner. <Link to="/payments?tab=unmatched">Match it</Link></Alert>}
       <div className="card card-pad receipt">
         <div style={{ textAlign: "center" }}>
+          {me?.school.logo && <img className="doc-logo" src={me.school.logo} alt="" />}
           <strong style={{ fontSize: 15 }}>{p.school.name}</strong>
           {p.school.address && <div>{p.school.address}</div>}
           {p.school.phone && <div>Tel {p.school.phone}</div>}

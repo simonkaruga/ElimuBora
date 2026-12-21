@@ -16,10 +16,11 @@ export const together = (labels: string[]) => labels.map((x, i) => {
   return i && labels[i - 1].startsWith(grade) ? x.slice(grade.length) : x;
 }).join(", ");
 
-/** One class's week, or one teacher's. Marks colour the periods a picked lesson can go to. */
-export function TimetableGrid({ t, streamId, teacherId, picked, marks, onLesson, onSlot }: {
+/** One class's week, or one teacher's. Marks colour the periods a picked lesson can go to.
+    With onDrag, lessons can also be dragged: picking one up shows where it can go, dropping it moves or swaps it. */
+export function TimetableGrid({ t, streamId, teacherId, picked, marks, onLesson, onSlot, onDrag }: {
   t: Json; streamId?: number; teacherId?: number; picked?: number; marks?: Record<string, Mark>;
-  onLesson?: (l: Json) => void; onSlot?: (day: number, period: number) => void;
+  onLesson?: (l: Json) => void; onSlot?: (day: number, period: number) => void; onDrag?: (l: Json) => void;
 }) {
   const lessons: Json[] = t.lessons.filter((l: Json) => (streamId ? l.stream_id === streamId : l.teacher_id === teacherId));
   // a teacher may work in classes that keep different bells: show every time they need, in order
@@ -44,10 +45,15 @@ export function TimetableGrid({ t, streamId, teacherId, picked, marks, onLesson,
     const cls = `${l ? "lesson" : "free"} ${mark ? `m-${mark.state}` : ""} ${all.some((x) => x.id === picked) ? "picked" : ""} ${l?.block_id ? "block" : ""}`;
     const act = mark && mark.state !== "no" && mark.state !== "here" && onSlot ? () => onSlot(day, period) : l && onLesson ? () => onLesson(l) : undefined;
     const sub = l && t.subjects[l.subject_id];
+    const open = !!mark && (mark.state === "free" || mark.state === "swap") && !!onSlot; // a drop is allowed here
     return (
-      <td key={day} className={cls} title={mark?.why || mark?.note}>
+      <td key={day} className={cls} title={mark?.why || mark?.note}
+        onDragOver={onDrag ? (e) => { if (open) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } } : undefined}
+        onDrop={onDrag ? (e) => { e.preventDefault(); if (open) onSlot!(day, period); } : undefined}>
         {l || act ? (
-          <button type="button" disabled={!act} onClick={act}>
+          <button type="button" disabled={!act} onClick={act}
+            draggable={!!(onDrag && l && !options)}
+            onDragStart={onDrag && l ? (e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(l.id)); onDrag(l); } : undefined}>
             {l ? <>
               <strong>{options ? l.block_name : streamId ? <><span className="full">{sub.name}</span><span className="code">{sub.code}</span></> : together(all.map((x) => t.streams.find((s: Json) => s.id === x.stream_id)?.label || ""))}</strong>
               {options ? all.map((x) => <span key={x.id}>{t.subjects[x.subject_id].name}{t.teachers[x.teacher_id] ? ` · ${t.teachers[x.teacher_id]}` : ""}</span>)

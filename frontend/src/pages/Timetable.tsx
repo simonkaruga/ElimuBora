@@ -172,6 +172,8 @@ function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void
     const r = await run(() => api<Json[]>(p.lesson ? `/timetable/${t.id}/lessons/${p.lesson.id}/options` : `/timetable/${t.id}/options?${new URLSearchParams(Object.entries(what(p)).map(([k, v]) => [k, String(v)]))}`));
     if (r) setMarks(Object.fromEntries(r.map((o) => [`${o.day}-${o.period}`, o as unknown as Mark])));
   };
+  // dragging picks the lesson up (showing where it can go) without the click's second-press-cancels
+  const drag = (x: Json) => { if (pick?.lesson?.id !== x.id) choose({ lesson: x, stream_id: x.stream_id, subject_id: x.subject_id }); };
   const done = (r: Json | undefined, msg: string) => { if (r) { toast(r.note ? `${msg}. Note: ${r.note}.` : msg, !!r.note); clear(); reload(); } };
   const patch = (body: Json, msg: string, id = pick!.lesson!.id) => run(() => api(`/timetable/${t.id}/lessons/${id}`, { method: "PATCH", body })).then((r) => done(r, msg));
   const slot = (day: number, period: number) => {
@@ -192,7 +194,7 @@ function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void
         <div className="toolbar" style={{ padding: "10px 16px", background: "var(--brand-50)", borderBottom: "1px solid var(--line)" }}>
           <strong>{pick.name || l?.block_name || subject(pick.subject_id)}</strong>
           {shared.length > 0 && <span className="muted small">Moves together with {shared.map((s) => s.label).join(", ")}.</span>}
-          <span className="muted small">{l ? `${DAYS[l.day]}. Green periods are free, blue ones swap. Point at a grey one to see why not.` : "Choose a green period."}</span>
+          <span className="muted small">{l ? `${DAYS[l.day]}. Drag it, or click, to a green period (free) or a blue one (swap). Point at a grey one to see why not.` : "Choose a green period."}</span>
           {l && <>
             <button className="btn sm" disabled={busy} onClick={() => patch({ locked: !l.locked }, l.locked ? "Unlocked" : "Locked: it stays here when you make the timetable again")}>{l.locked ? "Unlock" : "Lock here"}</button>
             {teacher ? <select aria-label="Teacher for this lesson" autoFocus value={teacher.teacher_id || ""} onChange={(e) => patch({ teacher_id: e.target.value ? Number(e.target.value) : null }, "Teacher changed for this lesson", teacher.id)}><option value="">No teacher</option>{setup.teachers.map((x: Json) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
@@ -204,7 +206,7 @@ function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void
         </div>
       )}
       <TimetableGrid t={t} streamId={streamId} picked={l?.id} marks={pick?.stream_id === streamId ? marks : undefined} onSlot={slot}
-        onLesson={(x) => choose({ lesson: x, stream_id: x.stream_id, subject_id: x.subject_id })} />
+        onLesson={(x) => choose({ lesson: x, stream_id: x.stream_id, subject_id: x.subject_id })} onDrag={drag} />
       <Missing items={t.missing.filter((m: Json) => m.stream_ids.includes(streamId)).map((m: Json) => ({ ...m, stream_id: streamId }))} subject={subject} onPlace={choose} />
     </>
   );
