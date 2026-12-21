@@ -159,7 +159,7 @@ def _support_ctx(request: Request, db: Session, payload: dict) -> Ctx:
     membership = Membership(user_id=user.id, tenant_id=tenant.id, role="principal", is_active=True)
     request.state.school_id = tenant.id
     set_tenant(db, tenant.id)
-    standing = billing.enforce(db, tenant, "principal", request.method, request.url.path)
+    standing = billing.enforce(db, tenant, "support", request.method, request.url.path)
     ctx = Ctx(db=db, user=user, membership=membership, tenant=tenant, amr="support", billing=standing)
     ctx.support = ss
     return ctx

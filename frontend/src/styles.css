@@ -343,6 +343,10 @@ textarea { resize: vertical; min-height: 80px; }
 .billing-bar { display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; padding: 8px 28px; font-size: 13px; background: var(--brand-50); color: var(--brand-800); border-bottom: 1px solid var(--brand-100); }
 .billing-bar.warn { background: var(--amber-100); color: var(--amber-800); border-color: #fde68a; }
 .billing-bar.stop { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+.billing-bar .btn { color: #fff; }
+.paused { max-width: 520px; margin: 12vh auto; padding: 0 24px; text-align: center; }
+.paused h1 { font-size: 26px; margin: 16px 0 10px; }
+.paused p { line-height: 1.55; margin: 0 0 12px; }
 .billing-bar a { color: inherit; font-weight: 600; text-decoration: underline; white-space: nowrap; }
 @media print { .billing-bar { display: none !important; } }
 

@@ -190,10 +190,23 @@ def overview(who=Depends(platform_user("admin"))):
         row = sources.setdefault(channel((t.settings or {}).get("source")), {"leads": 0, "schools": 0, "paying": 0})
         row["schools"] += 1
         row["paying"] += t.id in paid_by
+    # long unpaid: a person calls them (billing never suspends a school by itself)
+    cfg = get_settings()
+    late = date.today() - timedelta(days=cfg.grace_days + cfg.followup_after_locked_days)
+    late_ids = set(db.scalars(select(PlatformInvoice.tenant_id).where(PlatformInvoice.status == "unpaid",
+                                                                      PlatformInvoice.due_on <= late).distinct()))
+    to_call = []
+    for t in tenants:
+        if t.id in late_ids and (t.settings or {}).get("platform_status") not in ("suspended", "churned"):
+            st = billing.state(db, t)
+            to_call.append({"id": t.id, "name": t.name, "slug": t.slug, "phone": t.phone,
+                            "contacts": billing.billing_contacts(db, t), "unpaid_cents": st["unpaid_cents"],
+                            "locked_days": st["locked_days"]})
+    to_call.sort(key=lambda r: -r["locked_days"])
     new_leads = int(db.scalar(select(func.count()).select_from(AgentLead).where(
         AgentLead.agent_id.is_(None), AgentLead.status == "prospect", AgentLead.tenant_id.is_(None))) or 0)
     return {"schools": len(tenants), "learners": int(sum(learners.values())), "paying_schools": paying,
-            "new_leads": new_leads,
+            "new_leads": new_leads, "to_call": to_call,
             "sources": sorted(({"channel": k, **v} for k, v in sources.items()), key=lambda r: (-r["schools"], -r["leads"])),
             "by_plan": by_plan, "churned": len(churned),
             "churn_pct": round(100 * len(churned) / (paying + len(churned)), 1) if paying + len(churned) else 0.0,
@@ -252,7 +265,8 @@ def schools(who=Depends(platform_user("admin"))):
         out.append({"id": t.id, "name": t.name, "slug": t.slug, "county": t.county, "kind": t.kind, "plan": t.plan,
                     "status": (t.settings or {}).get("platform_status", "active"), "learners": n,
                     "term_value_cents": n * PLANS.get(t.plan, PLANS["core"])["rate_cents"],
-                    "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"],
+                    "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"], "locked_days": st["locked_days"],
+                    "staff_blocked": st["staff_blocked"],
                     "pending_plan": t.pending_plan, "storage_limit_mb": t.storage_limit_mb, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
                     "source": (t.settings or {}).get("source"), "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
     return out

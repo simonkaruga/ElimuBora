@@ -154,6 +154,15 @@ function Overview({ openLeads }: { openLeads: () => void }) {
         <Stat k="Active agents" v={data.agents} />
       </div>
       {data.new_leads > 0 && <Alert tone="info">{data.new_leads} new {data.new_leads === 1 ? "school is" : "schools are"} waiting for a call. <button className="linkish" onClick={openLeads}>Open Leads</button></Alert>}
+      {data.to_call.length > 0 && (
+        <Alert tone="error">
+          <strong>Call {data.to_call.length === 1 ? "this school" : `these ${data.to_call.length} schools`}:</strong> unpaid and read-only for two months or more. Nothing is suspended by itself: speak to them, then agree a plan or suspend under Schools.
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            {data.to_call.map((c: { id: number; name: string; contacts: string[]; phone: string | null; unpaid_cents: number; locked_days: number }) => (
+              <li key={c.id}><strong>{c.name}</strong>: {kes(c.unpaid_cents)} owed, read-only {c.locked_days} days. {(c.contacts.length ? c.contacts : [c.phone]).filter(Boolean).map((ph) => <a key={ph} href={`tel:+${ph}`} style={{ marginRight: 8 }}>{ph}</a>)}</li>))}
+          </ul>
+        </Alert>
+      )}
       {data.unmatched_payments > 0 && <Alert tone="warn">{data.unmatched_payments} payment(s) to ElimuBora's paybill match no school. Open Payments to assign them.</Alert>}
       <Card pad={false} title="Where schools come from">
         {data.sources.length === 0 ? <Empty>Nothing yet. Leads and sign-ups show here by the link that brought them.</Empty> : (
@@ -261,6 +270,7 @@ function Schools() {
             <td className="num">{s.unpaid_cents ? <span className="owe">{kes(s.unpaid_cents)}</span> : "—"}</td>
             <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 118 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select>{s.pending_plan && <div className="muted small">{s.pending_plan} next term</div>}</td>
             <td><Status s={s.billing_status} />{s.trial_ends_on && <div className="muted small">to {date(s.trial_ends_on)}</div>}
+              {s.locked_days > 0 && <div className="muted small">{s.staff_blocked ? "director only, " : ""}{s.locked_days} days read-only</div>}
               <button className="btn sm ghost" onClick={() => trial(s)}>{s.trial_ends_on ? "Change trial" : "Give a trial"}</button></td>
             <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 118 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select>
               <button className="btn sm ghost" onClick={() => space(s)}>{s.storage_limit_mb !== null ? `${s.storage_limit_mb.toLocaleString()} MB files` : "File space"}</button></td>

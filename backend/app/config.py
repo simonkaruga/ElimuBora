@@ -73,7 +73,11 @@ class Settings(BaseSettings):
     platform_mpesa_passkey: str = ""  # STK passkey for ElimuBora's paybill (falls back to mpesa_passkey)
     trial_days: int = 30  # new schools get every Complete feature, unbilled, for this long
     invoice_due_days: int = 30
+    first_invoice_due_days: int = 7  # the first invoice after a free trial
     grace_days: int = 14  # after an invoice falls due; then staff accounts become read-only until paid
+    locked_remind_days: int = 7  # while read-only, the director and bursar are reminded this often
+    staff_block_days: int = 14  # days read-only before only the director can sign in (0: never)
+    followup_after_locked_days: int = 60  # then ElimuBora is alerted to call the school; nobody is cut off
     billing_sweep_minutes: int = 60  # how often the worker issues invoices and sends billing reminders
 
     # Space for uploaded files per school, by plan. An ElimuBora admin can agree another figure with one school.

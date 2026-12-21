@@ -6,7 +6,10 @@ suspension), so there is no status to fall out of step:
     trial     every Complete feature until trial_ends_on; nothing is billed
     active    the features of its plan
     past_due  an invoice is past its due date: a banner, nothing switched off yet
-    locked    grace_days after the due date: staff accounts are read-only until it is paid
+    locked    grace_days after the due date: staff accounts are read-only until it is paid, with a
+              reminder every locked_remind_days; after staff_block_days more, only the director can sign
+              in (to pay or take the school's records), and after followup_after_locked_days ElimuBora is
+              alerted to call. Nobody is ever cut off automatically beyond that: suspension is a person's call
     suspended / churned   set by an ElimuBora admin: read-only
 
 Parents, learners and M-Pesa callbacks are never blocked by billing, so fees keep coming in, and every
@@ -85,7 +88,10 @@ RULES = [(re.compile(p), f) for p, f in [
 READ_ONLY_OPEN = re.compile(r"^/api/(auth/|subscription|export|jobs|insights/)")  # insights only reads
 # Messages that go out on every plan: sign-in codes, staff invitations and ElimuBora's own billing notes.
 ALWAYS_SENT = {"otp", "welcome", "billing"}
-STAGES = ["issued", "due_soon", "overdue", "locked"]
+STAGES = ["issued", "due_soon", "overdue", "locked", "blocked"]
+REPEATING = ("locked", "blocked")  # stages whose reminder is sent again every locked_remind_days
+# Who can still sign in once staff are shut out: the director, to pay or export; parents and learners; support.
+NEVER_BLOCKED = ("director", "parent", "learner", "support")
 
 
 def plan_code(t: Tenant) -> str:
@@ -148,12 +154,17 @@ def state(db: Session, t: Tenant, today: date | None = None) -> dict:
         status = "past_due"
     else:
         status = "trial" if trial else "active"
+    locked_days = overdue_days - s.grace_days if status == "locked" else 0
+    blocks_on = due + timedelta(days=s.grace_days + s.staff_block_days + 1) if due and s.staff_block_days > 0 else None
     plan = effective_plan(t, today)
     out = {"status": status, "read_only": status in ("locked", "suspended", "churned"),
            "plan": plan_code(t), "effective_plan": plan, "pending_plan": t.pending_plan,
            "trial_ends_on": t.trial_ends_on if trial else None,
            "trial_days_left": (t.trial_ends_on - today).days if trial else None,
            "unpaid_cents": left, "next_due_on": due, "locks_on": locks_on if status == "past_due" else None,
+           "locked_days": locked_days,
+           "staff_blocked": bool(status == "locked" and blocks_on and today >= blocks_on),  # first day only the director
+           "blocks_on": blocks_on if status in ("past_due", "locked") else None,
            "features": features(t, today)}
     out["message"] = _message(out)
     return out
@@ -167,9 +178,16 @@ def _message(st: dict) -> str | None:
     if st["status"] == "past_due":
         return (f"An ElimuBora invoice of {kes(st['unpaid_cents'])} is overdue. Pay by {st['locks_on']:%d %b %Y} "
                 "to keep full access.")
+    if st["staff_blocked"]:
+        return (f"Paused: {kes(st['unpaid_cents'])} owed to ElimuBora has been unpaid for {st['locked_days']} days "
+                "past its grace period, so only the director can sign in. Parents can still pay fees. The director "
+                "can pay under School setup › Plan & billing, or download the school's records; access returns at "
+                "once when it is paid.")
     if st["status"] == "locked":
+        later = (f" From {st['blocks_on']:%d %b %Y} only the director can sign in."
+                 if st["blocks_on"] else "")
         return (f"Read-only: {kes(st['unpaid_cents'])} owed to ElimuBora is past its grace period. Parents can "
-                "still pay fees. Pay under School setup › Plan & billing to restore access at once.")
+                f"still pay fees.{later} Pay under School setup › Plan & billing to restore access at once.")
     if st["status"] in ("suspended", "churned"):
         return "This school's ElimuBora account is suspended, so it is read-only. Contact ElimuBora."
     return None
@@ -185,6 +203,8 @@ def enforce(db: Session, t: Tenant, role: str, method: str, path: str) -> dict:
                                  "director can upgrade under School setup › Plan & billing.")
     if (st["read_only"] and method not in ("GET", "HEAD", "OPTIONS") and role not in ("parent", "learner")
             and not READ_ONLY_OPEN.match(path)):
+        raise HTTPException(402, st["message"])
+    if st["staff_blocked"] and role not in NEVER_BLOCKED and not path.startswith("/api/auth/"):
         raise HTTPException(402, st["message"])
     return st
 
@@ -211,11 +231,12 @@ def term_invoice(db: Session, tenant_id: int, period: str) -> PlatformInvoice | 
 
 
 def _new_invoice(db: Session, t: Tenant, on: date, period: str, kind: str, plan: str, learners: int,
-                 rate_cents: int) -> PlatformInvoice:
+                 rate_cents: int, due_days: int | None = None) -> PlatformInvoice:
     seq = db.scalar(text("SELECT nextval('platform_invoice_seq')"))
+    days = get_settings().invoice_due_days if due_days is None else due_days
     inv = PlatformInvoice(tenant_id=t.id, number=f"EB-{on.year}-{seq:05d}", period=period, kind=kind, plan=plan,
                           learners=learners, rate_cents=rate_cents, amount_cents=learners * rate_cents,
-                          issued_on=on, due_on=on + timedelta(days=get_settings().invoice_due_days))
+                          issued_on=on, due_on=on + timedelta(days=days))
     db.add(inv)
     db.flush()
     use_credit(db, t.id)
@@ -238,7 +259,11 @@ def issue_invoice(db: Session, t: Tenant, on: date | None = None) -> PlatformInv
     learners = active_learners(db, t.id)
     if rate == 0 or learners == 0:
         return None
-    return _new_invoice(db, t, on, period, "term", plan_code(t), learners, rate)
+    # the first invoice after a free trial is due sooner: the school has already had a month to try it
+    first = t.trial_ends_on is not None and not db.scalar(
+        select(PlatformInvoice.id).where(PlatformInvoice.tenant_id == t.id).limit(1))
+    return _new_invoice(db, t, on, period, "term", plan_code(t), learners, rate,
+                        get_settings().first_invoice_due_days if first else None)
 
 
 def billed_rate(db: Session, tenant_id: int, period: str) -> int:
@@ -432,7 +457,10 @@ def change_plan(db: Session, t: Tenant, new: str, today: date | None = None) -> 
 # ----------------------------------------------------------------------------------------------- the sweep
 
 def _stage(inv: PlatformInvoice, today: date) -> str:
-    if today > inv.due_on + timedelta(days=get_settings().grace_days):
+    s = get_settings()
+    if s.staff_block_days > 0 and today > inv.due_on + timedelta(days=s.grace_days + s.staff_block_days):
+        return "blocked"
+    if today > inv.due_on + timedelta(days=s.grace_days):
         return "locked"
     if today > inv.due_on:
         return "overdue"
@@ -443,8 +471,9 @@ def _stage(inv: PlatformInvoice, today: date) -> str:
 
 def billing_contacts(db: Session, t: Tenant) -> list[str]:
     phones = db.scalars(select(User.phone).join(Membership, Membership.user_id == User.id)
-                        .where(Membership.tenant_id == t.id, Membership.role == "director", Membership.is_active,
-                               User.is_active)).all()
+                        .where(Membership.tenant_id == t.id, Membership.role.in_(("director", "bursar")),
+                               Membership.is_active, User.is_active)
+                        .order_by(Membership.role.desc(), Membership.id)).all()
     return [p for p in dict.fromkeys(phones) if p] or ([t.phone] if t.phone else [])
 
 
@@ -473,22 +502,47 @@ def remind(db: Session, t: Tenant, today: date) -> int:
                                                         PlatformInvoice.status == "unpaid")
                           .order_by(PlatformInvoice.due_on)).all():
         stage = _stage(inv, today)
-        if inv.reminded and STAGES.index(stage) <= STAGES.index(inv.reminded):
+        again = (stage in REPEATING and stage == inv.reminded and inv.reminded_on is not None
+                 and (today - inv.reminded_on).days >= s.locked_remind_days)
+        if inv.reminded and STAGES.index(stage) <= STAGES.index(inv.reminded) and not again:
             continue
         left = kes(inv.amount_cents - inv.paid_cents)
         locks = inv.due_on + timedelta(days=s.grace_days)
+        days_locked = (today - locks).days
+        blocks = (f" From {locks + timedelta(days=s.staff_block_days + 1):%d %b %Y} only the director will be able "
+                  "to sign in." if s.staff_block_days > 0 else "")
         msg = {
             "issued": f"ElimuBora invoice {inv.number}: {left} for {inv.learners} learners on the "
                       f"{PLANS[inv.plan]['name']} plan ({inv.period}), due {inv.due_on:%d %b %Y}. {pay}",
             "due_soon": f"ElimuBora: {left} on invoice {inv.number} is due on {inv.due_on:%d %b %Y}. {pay}",
             "overdue": f"ElimuBora: invoice {inv.number} ({left}) is overdue. Pay by {locks:%d %b %Y} to keep full "
                        f"access. {pay}",
-            "locked": f"ElimuBora: invoice {inv.number} ({left}) is unpaid, so staff accounts are read-only. Parents "
-                      f"can still pay fees. {pay} Access returns as soon as it is paid.",
+            "locked": f"ElimuBora: invoice {inv.number} ({left}) is unpaid, so {t.name}'s staff accounts are read-only"
+                      f"{f' ({days_locked} days so far)' if again else ''}.{blocks} Parents can still pay fees. "
+                      f"{pay} Access returns as soon as it is paid.",
+            "blocked": f"ElimuBora: invoice {inv.number} ({left}) is still unpaid, {days_locked} days after "
+                       f"{t.name}'s account became read-only, so only the director can sign in. Parents can still "
+                       f"pay fees. {pay} Every account works again as soon as it is paid.",
         }[stage]
         sent += _notify(db, t, msg)
-        inv.reminded = stage
+        inv.reminded, inv.reminded_on = stage, today
     return sent
+
+
+def follow_up(db: Session, t: Tenant, today: date) -> bool:
+    """Long unpaid: tell ElimuBora's own people once per unpaid invoice, so a person calls the school. Billing
+    never suspends a school by itself."""
+    st = state(db, t, today)
+    after = get_settings().followup_after_locked_days
+    key = str(st["next_due_on"])
+    if st["status"] != "locked" or st["locked_days"] < after or (t.settings or {}).get("followup_for") == key:
+        return False
+    from . import errors
+    phones = ", ".join(billing_contacts(db, t)) or "no phone on file"
+    errors.notify(f"ElimuBora: {t.name} ({t.slug}) has been read-only for {st['locked_days']} days and owes "
+                  f"{kes(st['unpaid_cents'])}. Please call them: {phones}.")
+    t.settings = {**(t.settings or {}), "followup_for": key}
+    return True
 
 
 def sweep(db: Session, today: date | None = None) -> dict:
@@ -497,13 +551,15 @@ def sweep(db: Session, today: date | None = None) -> dict:
     today = today or date.today()
     if not db.scalar(text("SELECT pg_try_advisory_xact_lock(60061)")):
         return {"issued": 0, "amount_cents": 0, "reminders": 0, "skipped": True}
-    issued, reminders = [], 0
+    issued, reminders, calls = [], 0, 0
     for tid in db.scalars(select(Tenant.id).order_by(Tenant.id)).all():
         try:
             with db.begin_nested():  # one school's problem must not stop the others
                 t = db.get(Tenant, tid)
                 inv = issue_invoice(db, t, today)
                 n = 0 if (t.settings or {}).get("platform_status") in ("suspended", "churned") else remind(db, t, today)
+                if (t.settings or {}).get("platform_status") not in ("suspended", "churned"):
+                    calls += follow_up(db, t, today)
             reminders += n
             if inv is not None:
                 issued.append(inv.amount_cents)
@@ -512,4 +568,4 @@ def sweep(db: Session, today: date | None = None) -> dict:
             log.exception("billing sweep failed for school %s", tid)
             errors.record("worker", exc, "billing sweep", tid)
     db.commit()
-    return {"issued": len(issued), "amount_cents": sum(issued), "reminders": reminders}
+    return {"issued": len(issued), "amount_cents": sum(issued), "reminders": reminders, "follow_ups": calls}

@@ -1351,7 +1351,8 @@ class PlatformInvoice(Base):
     paid_cents: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     paid_on: Mapped[date | None] = mapped_column(Date)
     reference: Mapped[str | None] = mapped_column(String(60))
-    reminded: Mapped[str | None] = mapped_column(String(20))  # last reminder stage sent: issued|due_soon|overdue|locked
+    reminded: Mapped[str | None] = mapped_column(String(20))  # last stage sent: issued|due_soon|overdue|locked|blocked
+    reminded_on: Mapped[date | None] = mapped_column(Date)  # when; read-only reminders repeat every few days
 
 
 class PlatformPayment(Base):
