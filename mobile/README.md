@@ -49,7 +49,7 @@ adb install app/build/outputs/apk/debug/app-debug.apk && npx expo start
 1. **Server address.** Set `expo.extra.apiUrl` in `app.json` to the live site, e.g. `"https://app.your-domain.co.ke"`,
    or pass `API_URL=...` to the build. It must be `https`: a production build without it stops with an error, so a
    store app can never point at a developer's computer.
-2. **Icons.** `assets/` holds ElimuBora's icons: a white open book on Roman red, drawn by `scripts/make-icons.sh`.
+2. **Icons.** `assets/` holds ElimuBora's icons, made from the ElimuBora logo (the open book with the golden sun). `scripts/make-icons.sh` draws a school's own icons into another folder and never writes to `assets/`.
    Swap them for a designer's logo whenever you like. Keep the sizes: `icon.png` 1024×1024 with no transparency;
    the Android foreground inside the middle two thirds.
 3. **App IDs.** `com.avinaya.elimubora` is set for both stores. It can't be changed after the first release.

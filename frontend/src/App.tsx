@@ -170,7 +170,7 @@ function Shell() {
   return (
     <div className="shell">
       <aside className={`side ${open ? "open" : ""}`}>
-        <div className="brand"><img src="/icon.svg" alt="" /> ElimuBora</div>
+        <div className="brand"><img src="/brand/mark-64.png" alt="" /> ElimuBora</div>
         <input ref={jumpRef} className="nav-jump" placeholder="Jump to…  ( / )" aria-label="Find a page" value={jump} onChange={(e) => setJump(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Escape") setJump(""); if (e.key === "Enter") { const a = document.querySelector<HTMLAnchorElement>(".nav a"); if (a) { a.click(); setJump(""); a.blur(); } } }} />
         <nav className="nav">

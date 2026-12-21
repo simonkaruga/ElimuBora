@@ -23,7 +23,7 @@ export default function ParentApp() {
     <div className="parent">
       <div className="parent-top">
         <div className="spread">
-          <div className="row"><img src="/icon.svg" width={28} alt="" /><strong>{data?.school.name || me!.school.name}</strong></div>
+          <div className="row"><img src="/brand/mark-64.png" width={28} alt="" /><strong>{data?.school.name || me!.school.name}</strong></div>
           <button className="btn sm" style={{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.3)" }} onClick={signOut}>Sign out</button>
         </div>
         <div style={{ marginTop: 14, opacity: 0.85 }}>Hello, {me!.user.full_name.split(" ")[0]}</div>

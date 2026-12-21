@@ -305,7 +305,7 @@ export default function Landing() {
     <div className="lp">
       <header className="lp-nav">
         <div className="lp-wrap lp-nav-in">
-          <Link to="/" className="lp-logo"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</Link>
+          <Link to="/" className="lp-logo"><img src="/brand/mark-64.png" alt="" width={30} height={30} /> ElimuBora</Link>
           <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a><Link to="/guides">Guides</Link><a href="#questions">Questions</a></nav>
           <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><a href="#demo" onClick={toDemo("school")} className="btn ghost lp-nav-demo">Book a demo</a><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
         </div>
