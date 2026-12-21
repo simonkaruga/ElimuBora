@@ -1,10 +1,10 @@
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from ..deps import STAFF, Ctx, require
-from ..models import AuditLog, Learner, Message, Payment, Tenant, Term, User
+from ..models import AttendanceRecord, AuditLog, Grade, Learner, Message, Payment, Tenant, Term, User
 from ..services import balances
 from .academics import completion
 from .attendance import summary
@@ -48,15 +48,34 @@ def dashboard(ctx: Ctx = Depends(require(*STAFF))):
             cap = capitation(term.id, ctx)
             out["capitation"] = {"expected_cents": cap["expected_cents"], "received_cents": cap["received_cents"],
                                  "shortfall_cents": cap["shortfall_cents"]}
-    trend = []
-    for i in range(13, -1, -1):
-        d = today - timedelta(days=i)
-        s = datetime.combine(d, time.min, timezone.utc)
-        amt = db.scalar(select(func.coalesce(func.sum(Payment.amount_cents), 0)).where(
-            Payment.tenant_id == t, Payment.status == "matched", Payment.received_at >= s,
-            Payment.received_at < s + timedelta(days=1))) or 0
-        trend.append({"day": d, "amount_cents": int(amt)})
-    out["collections_trend"] = trend
+    # the charts: days are Nairobi days
+    day_of = func.date(func.timezone("Africa/Nairobi", Payment.received_at))
+    since = today - timedelta(days=29)
+    paid = dict(db.execute(select(day_of, func.sum(Payment.amount_cents)).where(
+        Payment.tenant_id == t, Payment.status == "matched", day_of >= since).group_by(day_of)).all())
+    out["collections_trend"] = [{"day": d, "amount_cents": int(paid.get(d, 0))}
+                                for d in (since + timedelta(days=i) for i in range(30))]
+    out["by_method"] = [{"method": m, "amount_cents": int(a), "count": n} for m, a, n in db.execute(
+        select(Payment.method, func.sum(Payment.amount_cents), func.count()).where(
+            Payment.tenant_id == t, Payment.status == "matched", Payment.received_at >= term_start)
+        .group_by(Payment.method).order_by(func.sum(Payment.amount_cents).desc()))]
+    grade_of = dict(db.execute(select(Learner.id, Grade.name).join(Grade, Grade.id == Learner.grade_id).where(
+        Learner.tenant_id == t, Learner.status == "active")).all())
+    owing: dict[str, list[int]] = {}
+    for lid, bal in bals.items():
+        if bal > 0 and lid in grade_of:
+            o = owing.setdefault(grade_of[lid], [0, 0])
+            o[0], o[1] = o[0] + bal, o[1] + 1
+    out["owing_by_grade"] = sorted(({"grade": g, "amount_cents": a, "learners": n} for g, (a, n) in owing.items()),
+                                   key=lambda x: -x["amount_cents"])
+    att_since = today - timedelta(days=27)
+    out["attendance_trend"] = [
+        {"day": d, "rate": round(100 * int(p) / int(n)) if n else None, "marked": int(n)}
+        for d, n, p in db.execute(
+            select(AttendanceRecord.day, func.count(),
+                   func.sum(case((AttendanceRecord.status.in_(("present", "late")), 1), else_=0)))
+            .where(AttendanceRecord.tenant_id == t, AttendanceRecord.day >= att_since)
+            .group_by(AttendanceRecord.day).order_by(AttendanceRecord.day))]
     return out
 
 

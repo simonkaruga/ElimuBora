@@ -23,3 +23,10 @@ export const label = (s: string | null | undefined) => (s || "").replace(/_/g, "
 
 export const fileSize = (n: number) =>
   n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${n ? Math.max(1, Math.round(n / 1024)) : 0} KB`;
+
+/** Money for chart axes and tight spaces: KES 1.2M, KES 450K. */
+export const kesShort = (cents: number) => {
+  const v = cents / 100;
+  const s = v >= 1e6 ? `${+(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e3 ? `${+(v / 1e3).toFixed(v >= 1e4 ? 0 : 1)}K` : `${Math.round(v)}`;
+  return v ? `KES ${s}` : "0";
+};

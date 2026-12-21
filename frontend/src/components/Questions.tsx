@@ -73,7 +73,7 @@ export function BankPicker({ subject, grade, onAdd, onClose }: { subject: string
     .then((r) => { if (r) { onAdd(r.questions.map(toForm)); toast(r.short.length ? `Added ${r.questions.length}. The bank had only ${r.short.join(", ")}.` : `Added ${r.questions.length} questions`, r.short.length > 0); } });
   const chosen = Object.values(picked);
   return (
-    <div className="card card-pad stack tight" style={{ background: "var(--green-50)" }}>
+    <div className="card card-pad stack tight" style={{ background: "var(--brand-50)" }}>
       <div className="spread"><strong>From the question bank</strong><button className="btn sm ghost" onClick={onClose}>Close</button></div>
       {!subject ? <Alert>Choose the subject above first.</Alert> : (
         <>

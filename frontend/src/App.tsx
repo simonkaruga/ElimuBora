@@ -188,9 +188,12 @@ function Shell() {
         <header className="topbar">
           <div className="row">
             <button className="btn sm menu-btn" onClick={() => setOpen(!open)} aria-label="Menu">☰</button>
-            <div>
-              <strong>{me.school.name}</strong>
-              <div className="muted small">{me.user.full_name} · {me.active.role}</div>
+            <div className="who">
+              <span className="avatar" aria-hidden="true">{me.user.full_name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span>
+              <div>
+                <strong>{me.school.name}</strong>
+                <div className="muted small">{me.user.full_name}, <span className="role">{me.active.role}</span></div>
+              </div>
             </div>
           </div>
           <div className="row">

@@ -47,7 +47,7 @@ export default function Login() {
             <li>Arrears, capitation and vote-head books always current</li>
           </ul>
         </div>
-        <div className="small" style={{ color: "#86a593" }}>No setup fee · Full data export any time</div>
+        <div className="small" style={{ color: "#c9a3aa" }}>No setup fee · Full data export any time</div>
       </div>
       <div className="auth-form">
         <div className="card card-pad stack">

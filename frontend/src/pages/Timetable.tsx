@@ -189,7 +189,7 @@ function Editor({ t, setup, reload }: { t: Json; setup: Json; reload: () => void
   const grid = (streamId: number) => (
     <>
       {pick && pick.stream_id === streamId && (
-        <div className="toolbar" style={{ padding: "10px 16px", background: "var(--green-50)", borderBottom: "1px solid var(--line)" }}>
+        <div className="toolbar" style={{ padding: "10px 16px", background: "var(--brand-50)", borderBottom: "1px solid var(--line)" }}>
           <strong>{pick.name || l?.block_name || subject(pick.subject_id)}</strong>
           {shared.length > 0 && <span className="muted small">Moves together with {shared.map((s) => s.label).join(", ")}.</span>}
           <span className="muted small">{l ? `${DAYS[l.day]}. Green periods are free, blue ones swap. Point at a grey one to see why not.` : "Choose a green period."}</span>
@@ -259,7 +259,7 @@ function SchoolDay({ setup, reload }: { setup: Json; reload: () => void }) {
             </div>
             <div className="table-wrap"><table><thead><tr><th>Name</th><th>From</th><th>To</th><th className="num">Minutes</th><th></th></tr></thead>
               <tbody>{b.periods.map((p: Json, k: number) => (
-                <tr key={k} style={p.break ? { background: "#fafbfa" } : undefined}>
+                <tr key={k} style={p.break ? { background: "#f8f9fa" } : undefined}>
                   <td><input aria-label="Period name" value={p.name} onChange={(e) => setP(i, k, { name: e.target.value })} /></td>
                   <td><input aria-label="From" type="time" value={p.start} onChange={(e) => setP(i, k, { start: e.target.value })} /></td>
                   <td><input aria-label="To" type="time" value={p.end} onChange={(e) => setP(i, k, { end: e.target.value })} /></td>

@@ -153,6 +153,6 @@ def test_dashboard_and_export(school):
     school.fee_structure()
     school.learner("Z1")
     d = school.get("/api/dashboard")
-    assert d["learners"] == 1 and len(d["collections_trend"]) == 14
+    assert d["learners"] == 1 and len(d["collections_trend"]) == 30
     r = school.c.get("/api/export/all.zip", headers=school.h)
     assert r.status_code == 200 and r.content[:2] == b"PK"
