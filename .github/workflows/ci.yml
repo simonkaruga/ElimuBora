@@ -40,6 +40,18 @@ jobs:
       - run: npm ci
       - run: npm run build  # type-checks first
 
+  mobile:  # the parent app: type-check and bundle it the way a store build does
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: mobile } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: mobile/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx expo export --platform android --output-dir /tmp/mobile-dist
+
   stack:  # the production set-up, started from nothing
     runs-on: ubuntu-24.04
     timeout-minutes: 20

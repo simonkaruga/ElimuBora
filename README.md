@@ -151,7 +151,7 @@ These are from the master plan and are **not** in this codebase:
 - **Phase 4 gaps:** without a Claude key, the assistant and "ask the data" use rules, so unusual wording gets the menu or a hint. WhatsApp templates must be created and approved in Meta's WhatsApp Manager first, then named in the settings. Agents are paid outside the system.
 - **Biometric devices** and photo-to-marks.
 - **Claude gaps:** payment suggestions are still rule-based; report cards generated in bulk get the rule-based draft (Claude drafts one card at a time when the teacher asks). The Claude features were tested against a fake client, not the live API.
-- **Native mobile app:** the frontend is an installable PWA that works offline. A React Native/Expo app with white-label branding is still to do.
+- **Parent app gaps:** the Expo app in [mobile/](mobile/README.md) covers sign-in, fees and M-Pesa payment, report cards, attendance, pocket money, receipts and notices. It has no push notifications, homework, timetable or bus screens yet (parents use the website for those), and no white-label builds per school. It was tested in a web preview against the demo API and bundled for Android, not yet run on a phone. Its icons are Expo's placeholders.
 - **Phase 5 gaps:** row-level security covers the tables that carry `tenant_id`; their child rows (invoice lines, quiz questions and similar) are reached only through a protected parent, and `memberships`, assistant sessions and agent leads are scoped by the application alone. Sign-in, webhooks, the worker's job claim and the partner portal run before a school is known, so they are not under RLS. Parents sign in with an SMS code to their phone and learners with a PIN; neither has a second factor.
 
 - **Phase 6 gaps:** the pricing table does not say which plan has homework and quizzes, insights, the parent assistant (placed in Core), HR and the library (placed in Complete); change `FEATURES` in `services/billing.py` to move them. The one-trial rule matches phone and email, so a person with a new phone and email can still get a second trial. A refund is written down in the app, but the money is sent by M-Pesa or bank by hand.
@@ -256,6 +256,7 @@ backend/app/
                      messaging, kemis, academics, importer, defaults, payroll, assistant,
                      jobs (queue), throttle (login lockout),
                      billing (plans, trials, ElimuBora's invoices and payments)
+mobile/              the parent app (Expo / React Native); build and store steps in mobile/README.md
 backend/migrations/  Alembic: 0001 baseline schema, 0002 phase 5 tables and RLS policies,
                      0003 billing, 0004 to 0006 phases 7 to 9
 deploy/              setup.sh (secrets), smoke.sh (check a running stack), init-app-role.sh, Caddyfile,
