@@ -109,6 +109,63 @@ def remove_admin(phone_raw: str) -> int:
     return 0
 
 
+def test_mpesa(phone_raw: str | None) -> int:
+    """Prove the Daraja keys work: get an access token, and with --phone send a KES 1 payment prompt to that
+    phone from ElimuBora's paybill (ELIMU_PLATFORM_PAYBILL). The prompt is real: paying it moves KES 1."""
+    from .services import mpesa
+    s = get_settings()
+    if s.mpesa_env == "simulate":
+        print("ELIMU_MPESA_ENV is simulate: set it to sandbox or production first")
+        return 1
+    try:
+        mpesa._token()
+    except Exception as exc:  # noqa: BLE001 - report any failure in plain words
+        print(f"FAILED: Safaricom refused the consumer key and secret ({exc.__class__.__name__}). Check "
+              f"ELIMU_MPESA_CONSUMER_KEY, ELIMU_MPESA_CONSUMER_SECRET and that ELIMU_MPESA_ENV={s.mpesa_env} matches "
+              f"the app they come from.")
+        return 1
+    print(f"OK: Daraja ({s.mpesa_env}) accepted the consumer key and secret")
+    if not s.public_base_url.startswith("https://"):
+        print("WARNING: ELIMU_PUBLIC_BASE_URL is not https, so Safaricom cannot tell the system about payments")
+    if not phone_raw:
+        print("Add --phone 07... to send a KES 1 payment prompt and test the whole path")
+        return 0
+    phone = normalize_phone(phone_raw)
+    if not phone:
+        print("Enter a valid Kenyan phone number")
+        return 1
+    try:
+        _, checkout = mpesa.request_stk(s.platform_paybill, s.platform_mpesa_passkey or s.mpesa_passkey, phone, 1,
+                                        "TEST", "ElimuBora test")
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAILED: the payment prompt was refused: {exc}. Check ELIMU_PLATFORM_PAYBILL and the passkey.")
+        return 1
+    print(f"OK: a KES 1 prompt was sent to {phone} (request {checkout}). Enter the PIN on the phone; the result "
+          f"arrives at {s.public_base_url}/api/mpesa/... and shows in the API log.")
+    return 0
+
+
+def test_sms(phone_raw: str) -> int:
+    """Send one real SMS through the configured provider and say what happened."""
+    from .services import messaging
+    s = get_settings()
+    if s.sms_provider != "africastalking" or not s.at_api_key:
+        print("SMS are only written to the log: set ELIMU_SMS_PROVIDER=africastalking, ELIMU_AT_USERNAME and "
+              "ELIMU_AT_API_KEY first")
+        return 1
+    with SessionLocal() as db:
+        msg = messaging.send(db, None, phone_raw, "ElimuBora: this is a test message. SMS is working.", kind="test")
+        if msg is None:
+            print("Enter a valid Kenyan phone number")
+            return 1
+        db.commit()
+        if msg.status == "sent":
+            print(f"OK: Africa's Talking accepted it (id {msg.provider_ref}). It should arrive within a minute.")
+            return 0
+        print(f"FAILED: {msg.error}. Check the username, API key, sender ID and the account balance.")
+        return 1
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="python -m app.manage")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -120,7 +177,15 @@ def main() -> int:
     a = sub.add_parser("create-admin")
     a.add_argument("--phone", required=True)
     a.add_argument("--name", required=True)
+    m = sub.add_parser("test-mpesa")
+    m.add_argument("--phone", help="send a KES 1 payment prompt to this phone")
+    t = sub.add_parser("test-sms")
+    t.add_argument("--phone", required=True)
     args = p.parse_args()
+    if args.cmd == "test-mpesa":
+        return test_mpesa(args.phone)
+    if args.cmd == "test-sms":
+        return test_sms(args.phone)
     if args.cmd == "check":
         return check()
     if args.cmd == "create-admin":

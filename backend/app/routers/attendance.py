@@ -2,6 +2,7 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import selectinload
 from sqlalchemy import func, select
 
 from ..deps import STAFF, Ctx, require
@@ -81,7 +82,8 @@ def save_register(body: RegisterIn, ctx: Ctx = Depends(require(*STAFF))):
 def summary(day: date | None = None, ctx: Ctx = Depends(require(*STAFF))):
     """Per-stream completion and rates for a day: which classes have not marked the register yet."""
     day = day or date.today()
-    streams = ctx.db.scalars(select(Stream).where(Stream.tenant_id == ctx.tenant_id)).all()
+    streams = ctx.db.scalars(select(Stream).where(Stream.tenant_id == ctx.tenant_id)
+                             .options(selectinload(Stream.grade))).all()  # one query for all their grades
     counts = dict(ctx.db.execute(select(Learner.stream_id, func.count()).where(
         Learner.tenant_id == ctx.tenant_id, Learner.status == "active").group_by(Learner.stream_id)).all())
     stats = {}

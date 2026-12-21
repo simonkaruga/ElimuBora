@@ -171,6 +171,7 @@ function Signup({ wrap, finish, busy }: P) {
       </div>
       <Field label="Password" hint="At least 8 characters"><input type="password" value={f.password} onChange={set("password")} required minLength={8} /></Field>
       <Field label="Agent code (optional)" hint="If an ElimuBora agent helped you"><input value={f.agent_code} onChange={set("agent_code")} /></Field>
+      <p className="muted small" style={{ margin: 0 }}>By creating a school you agree to the <a href="/terms" target="_blank" rel="noopener">terms of service</a> and the <a href="/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
       <button className="btn primary lg" disabled={busy}>Create school</button>
     </form>
   );

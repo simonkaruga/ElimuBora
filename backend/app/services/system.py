@@ -48,6 +48,21 @@ def backups(db: Session) -> dict:
                         "offsite": b.offsite, "error": b.error} for b in recent]}
 
 
+def archiving(db: Session) -> dict:
+    """Whether every change is reaching the WAL archive that restores to any minute need. "failing": the last
+    attempt failed (a full disk, a permissions problem); restores then reach only as far as the last success."""
+    from sqlalchemy import text
+    mode = db.scalar(text("SELECT current_setting('archive_mode')"))
+    if mode == "off":
+        return {"state": "off"}
+    count, last_ok, last_fail = db.execute(text(
+        "SELECT archived_count, last_archived_time, last_failed_time FROM pg_stat_archiver")).one()
+    failing = last_fail is not None and (last_ok is None or last_fail > last_ok) \
+        and last_fail > now() - timedelta(hours=1)
+    return {"state": "failing" if failing else "ok", "archived": count, "last_archived_at": last_ok,
+            "last_failed_at": last_fail}
+
+
 def overview(db: Session, rls: str) -> dict:
     s = get_settings()
     stop, warn = problems(s, rls)
@@ -60,6 +75,7 @@ def overview(db: Session, rls: str) -> dict:
                         "pct": round(100 * int(used[t.id]) / limit) if limit else 100})
     return {"release": s.release or None, "debug": s.debug, "row_level_security": rls,
             "must_fix": stop, "warnings": warn, "worker": worker(db), "backups": backups(db),
+            "archiving": archiving(db),
             "errors_open": db.scalar(select(func.count()).select_from(ErrorEvent).where(ErrorEvent.resolved_at.is_(None))),
             "database_bytes": db.scalar(select(func.pg_database_size(func.current_database()))),
             "storage": sorted(schools, key=lambda x: -x["pct"])[:50]}

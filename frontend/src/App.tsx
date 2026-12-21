@@ -27,6 +27,7 @@ import Insights from "./pages/Insights";
 import LearnerApp from "./pages/LearnerApp";
 import Lms from "./pages/Lms";
 import Platform from "./pages/Platform";
+import { Privacy, Terms } from "./pages/Legal";
 import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
@@ -308,6 +309,8 @@ export default function App() {
     <Routes>
       <Route path="/platform/*" element={<Platform />} />
       <Route path="/apply/:slug" element={<Apply />} />
+      <Route path="/privacy" element={<Privacy />} />
+      <Route path="/terms" element={<Terms />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />
       <Route path="/" element={!me ? <Landing /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
       <Route path="/*" element={!me ? <Navigate to="/login" /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />

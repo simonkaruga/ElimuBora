@@ -8,6 +8,12 @@
 #   backup restore FILE         restore FILE beside the live database, as elimubora_restored; changes nothing else
 #   backup swap                 put elimubora_restored in place of the live database, which is kept under another name
 #   backup fetch [FILE]         list the off-site copies, or bring one back
+#   backup pitr FILE TIME       rebuild the database as it was at TIME (e.g. "2027-02-14 10:15", Nairobi time) from
+#                               the base backup FILE (.base.tar.gpg) and the WAL archive, beside the live one as
+#                               elimubora_restored; then: backup swap
+#
+# Besides the nightly dump, each run takes a physical base backup (NAME.base.tar.gpg) and checks it opens. With the
+# WAL archive the database writes continuously (/wal), any minute since the oldest kept base backup can be restored.
 #
 # A backup only counts as good after it has been restored into a scratch database and every table has as many
 # rows as it had at the moment of the backup. Files live in /backups; that path is written out in full
@@ -66,8 +72,106 @@ SQL
   [ -s "/backups/$1.dump.gpg" ] || { echo "pg_dump or the encryption failed" >&2; return 1; }
 }
 
-offsite() {  # copy to BACKUP_REMOTE and check it arrived whole
+PITR=/backups/.pitr  # where a base backup is unpacked to be checked or rolled forward; always this exact path
+
+stop_pitr() {
+  if [ -s "$PITR/postmaster.pid" ]; then pg_ctl -D "$PITR" -m fast -w stop >/dev/null 2>&1 || true; fi
+  rm -rf "/backups/.pitr"
+}
+
+start_pitr() {  # start the unpacked copy on a private socket, never on the network
+  pg_ctl -D "$PITR" -w -t 7200 -l /tmp/pitr.log -o "-c listen_addresses='' -c unix_socket_directories=/tmp -p 5499 -c archive_mode=off" start >/dev/null
+}
+
+unpack() {  # unpack base backup $1 (NAME without extension) into $PITR
+  stop_pitr
+  mkdir -m 700 "/backups/.pitr"
+  crypt --decrypt < "/backups/$1.base.tar.gpg" | tar -x -C "/backups/.pitr"
+}
+
+base() {  # base NAME: a physical copy of the whole database, encrypted, as NAME.base.tar.gpg
+  local out="/backups/$1.base.part"
+  pg_basebackup -h "$PGHOST" -U "$PGUSER" -D - -Ft -X fetch --checkpoint=fast --no-manifest | crypt --encrypt > "$out" || return 1
+  mv "$out" "/backups/$1.base.tar.gpg"
+}
+
+verify_base() {  # the base backup opens: unpack it, start it, read from it, stop it
+  local n
+  unpack "$1" || return 1
+  start_pitr || { tail -5 /tmp/pitr.log >&2; return 1; }
+  n=$(sql -h /tmp -p 5499 -d "$DB" -c "SELECT count(*) FROM tenants")
+  stop_pitr
+  [ -n "$n" ] || { echo "the base backup started but could not be read" >&2; return 1; }
+}
+
+prune_pitr() {  # keep BACKUP_KEEP_PITR_DAYS days of base backups, and the WAL the oldest of them needs
+  local f stamp keep cut oldest=""
+  keep=$(date -d "@$(( $(date +%s) - ${BACKUP_KEEP_PITR_DAYS:-7} * 86400 ))" +%Y%m%d-%H%M%S)
+  for f in $(find /backups -name 'elimubora-*.base.tar.gpg' | sort); do
+    stamp=${f#/backups/elimubora-}; stamp=${stamp%.base.tar.gpg}
+    if [[ "$stamp" < "$keep" ]] && [ "$(find /backups -name 'elimubora-*.base.tar.gpg' | wc -l)" -gt 1 ]; then
+      say "removing old base backup $stamp"; rm -f "/backups/elimubora-$stamp.base.tar.gpg"
+    elif [ -z "$oldest" ]; then oldest=$stamp; fi
+  done
+  [ -n "$oldest" ] && [ -d /wal ] || return 0
+  # WAL written more than an hour before the oldest kept base backup began is no longer needed
+  cut=$(( $(date -d "$(echo "$oldest" | sed -E 's/(....)(..)(..)-(..)(..)(..)/\1-\2-\3 \4:\5:\6/')" +%s) - 3600 ))
+  touch -t "$(date -d "@$cut" +%Y%m%d%H%M.%S)" /tmp/.wal-cut
+  find /wal -maxdepth 1 -type f -name '*.gz' ! -newer /tmp/.wal-cut -delete
+}
+
+pitr() {  # pitr NAME TIME: roll base backup NAME forward to TIME, then copy the database out beside the live one
+  local when=$2
+  [[ "$when" =~ (Z|[+-][0-9][0-9](:?[0-9][0-9])?)$ ]] || when="$when +03"  # Nairobi when no zone is given
+  [ -d /wal ] || { echo "The WAL archive is not mounted at /wal" >&2; return 2; }
+  say "unpacking $1"
+  unpack "$1" || return 1
+  cat >> "$PITR/postgresql.auto.conf" <<CONF
+restore_command = 'gunzip -c /wal/%f.gz > %p'
+recovery_target_time = '$when'
+recovery_target_action = 'promote'
+CONF
+  touch "$PITR/recovery.signal"
+  say "replaying changes up to $when"
+  if ! start_pitr; then
+    tail -5 /tmp/pitr.log >&2; stop_pitr
+    echo "It could not reach $when: the time may be before this base backup or after the newest archived change" >&2
+    return 1
+  fi
+  # wait for the replay to finish; if Postgres stops instead (the time is past the newest archived change), say so
+  local state
+  while :; do
+    state=$(sql -h /tmp -p 5499 -d postgres -c 'SELECT pg_is_in_recovery()' 2>/dev/null) || state=down
+    [ "$state" = f ] && break
+    if [ "$state" = down ] && ! pg_ctl -D "$PITR" status >/dev/null 2>&1; then
+      grep -E 'FATAL|recovery target' /tmp/pitr.log | tail -3 >&2; stop_pitr
+      echo "It could not reach $when: there are no archived changes that late. Pick an earlier time." >&2
+      return 1
+    fi
+    sleep 2
+  done
+  say "copying it out as $RESTORED"
+  fresh "$RESTORED"
+  pg_dump -h /tmp -p 5499 -Fc "$DB" | pg_restore --exit-on-error --no-password -d "$RESTORED" || { stop_pitr; return 1; }
+  stop_pitr
+  say "restored as it was at $when, as the database $RESTORED; the live one is untouched. Look at it, then: backup swap"
+}
+
+offsite() {  # copy to BACKUP_REMOTE and check it arrived whole (the dump, its counts and the base backup)
   rclone copy /backups "$BACKUP_REMOTE" --include "$1.*" && rclone check /backups "$BACKUP_REMOTE" --include "$1.*" --one-way
+}
+
+offsite_wal() {  # send WAL not yet sent, encrypted, to BACKUP_REMOTE/wal; so the archive survives losing this server
+  local f b
+  [ -n "${BACKUP_REMOTE:-}" ] && [ -d /wal ] || return 0
+  mkdir -p /backups/.wal-out
+  touch /backups/.wal-sent-next  # before looking, so a file archived meanwhile is sent next time
+  for f in $(find /wal -maxdepth 1 -name '*.gz' -newer /backups/.wal-sent-mark 2>/dev/null || find /wal -maxdepth 1 -name '*.gz'); do
+    b=$(basename "$f")
+    crypt --encrypt < "$f" > "/backups/.wal-out/$b.gpg"
+  done
+  if [ -z "$(ls -A /backups/.wal-out)" ]; then mv /backups/.wal-sent-next /backups/.wal-sent-mark; return 0; fi
+  rclone move /backups/.wal-out "$BACKUP_REMOTE/wal" && mv /backups/.wal-sent-next /backups/.wal-sent-mark
 }
 
 keep_one_failed() {  # a backup that failed its checks is kept for a look, but only the newest: they must not fill the disk
@@ -107,10 +211,10 @@ prune() {  # keep BACKUP_KEEP_DAYS days, and the first backup of each month for 
 }
 
 run() {  # one backup from start to finish, recorded in backup_runs
-  local stamp name id size rows off=false verified=false err
+  local stamp name id size rows off=false verified=false err berr
   exec 9>/backups/.lock; flock -n 9 || { say "another backup is running"; return 1; }
   stamp=$(date +%Y%m%d-%H%M%S); name="elimubora-$stamp"
-  rm -f /backups/elimubora-*.part  # left over from one that was cut off
+  rm -f /backups/elimubora-*.part; stop_pitr  # left over from one that was cut off
   id=$(sql -d "$DB" -c "UPDATE backup_runs SET status='failed', finished_at=now(), error='Cut off before it finished (or the database was restored from this very backup)' WHERE status='running'" \
        -c "INSERT INTO backup_runs (filename) VALUES ('$name.dump.gpg') RETURNING id")
   say "backing up to $name.dump.gpg"
@@ -118,7 +222,12 @@ run() {  # one backup from start to finish, recorded in backup_runs
     say "restoring it into a scratch database to check it"
     if err=$(verify "$name" 2>&1); then
       verified=true err=""
-      if [ -n "${BACKUP_REMOTE:-}" ]; then
+      say "taking the base backup for restores to any minute"
+      if ! berr=$({ base "$name" && verify_base "$name"; } 2>&1); then
+        rm -f "/backups/$name.base.tar.gpg" "/backups/$name.base.part"; stop_pitr
+        err="The base backup failed (the nightly backup itself is good): $berr"
+      fi
+      if [ -n "${BACKUP_REMOTE:-}" ] && [ -z "$err" ]; then
         if err=$(offsite "$name" 2>&1); then off=true err=""; rm -f /backups/.to-copy
         else err="The off-site copy failed: $err"; echo "$id $name" > /backups/.to-copy; fi
       fi
@@ -137,6 +246,7 @@ SQL
   if [ $verified = true ]; then touch /backups/.last-good
   elif [ -e "/backups/$name.dump.gpg" ]; then touch "/backups/$name.unchecked"; keep_one_failed; fi
   prune
+  prune_pitr
   if [ -n "$err" ]; then say "FAILED: $err"; return 1; fi
   copied=""
   if [ "$off" = true ]; then copied=", copied off-site"; fi
@@ -160,10 +270,17 @@ case "${1:-loop}" in
         "$0" now & wait $! || { sleep 1800 & wait $!; }
       fi
       [ -z "$(find /backups/.to-copy -mmin +30 2>/dev/null)" ] || copy_again || true
+      if [ -z "$(find /backups/.wal-sent-mark -mmin -5 2>/dev/null)" ]; then offsite_wal || say "the off-site WAL copy failed; it will try again"; fi
       sleep 60 & wait $!
     done ;;
   healthy) [ -n "$(find /backups/.last-good -mmin -1560 2>/dev/null)" ] ;;
-  list) find /backups -name 'elimubora-*.dump.gpg' -exec du -h {} + | sort -k2 ;;
+  list) find /backups \( -name 'elimubora-*.dump.gpg' -o -name 'elimubora-*.base.tar.gpg' \) -exec du -h {} + | sort -k2
+        [ -d /wal ] && echo "WAL archive: $(find /wal -maxdepth 1 -name '*.gz' | wc -l) files, $(du -sh /wal | cut -f1)" ;;
+  pitr)
+    [ -n "${3:-}" ] || { echo 'Usage: backup pitr FILE "YYYY-MM-DD HH:MM"' >&2; exit 2; }
+    n=$(basename "$2" .base.tar.gpg); n=${n%.dump.gpg}
+    [ -f "/backups/$n.base.tar.gpg" ] || { echo "No base backup $n. See: backup list" >&2; exit 2; }
+    pitr "$n" "$3" ;;
   verify) n=$(pick "${2:-}"); verify "$n"; say "good: it restores and every row count matches" ;;
   restore)
     n=$(pick "${2:-}")

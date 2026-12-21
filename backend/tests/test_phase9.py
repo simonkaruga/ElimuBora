@@ -285,7 +285,7 @@ def test_late_backups_raise_one_alert_a_day(client, clean_errors, monkeypatch, s
         system.put(db, "worker")
         db.commit()
         system.watch(db)
-        assert client.get("/api/health/all").json() == {"ok": True, "worker": "ok", "backups": "ok"}
+        assert client.get("/api/health/all").json() == {"ok": True, "worker": "ok", "backups": "ok", "archiving": "off"}
         backup("INSERT INTO backup_runs (status, finished_at, error) VALUES ('failed', now(), 'disk full')")
         system.watch(db)
         assert len(sent) == 2 and db.scalar(select(BackupRun.error).where(BackupRun.status == "failed")) == "disk full"

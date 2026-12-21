@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
 from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
@@ -154,7 +155,8 @@ def list_grades(ctx: Ctx = Depends(require(*STAFF))):
         Learner.tenant_id == ctx.tenant_id, Learner.status == "active").group_by(Learner.stream_id)).all())
     gcounts = dict(ctx.db.execute(select(Learner.grade_id, func.count()).where(
         Learner.tenant_id == ctx.tenant_id, Learner.status == "active").group_by(Learner.grade_id)).all())
-    grades = ctx.db.scalars(select(Grade).where(Grade.tenant_id == ctx.tenant_id).order_by(Grade.order)).all()
+    grades = ctx.db.scalars(select(Grade).where(Grade.tenant_id == ctx.tenant_id).order_by(Grade.order)
+                            .options(selectinload(Grade.streams))).all()
     return [{"id": g.id, "name": g.name, "level": g.level, "order": g.order, "learners": gcounts.get(g.id, 0),
              "streams": [{"id": s.id, "name": s.name, "class_teacher_id": s.class_teacher_id,
                           "learners": counts.get(s.id, 0)} for s in g.streams]} for g in grades]

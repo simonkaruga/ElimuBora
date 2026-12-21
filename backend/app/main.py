@@ -94,6 +94,7 @@ def health():
 def health_all():
     """For an outside uptime monitor: 503 also when the worker has stopped or backups are late."""
     with SessionLocal() as db:
-        out = {"worker": system.worker(db)["state"], "backups": system.backups(db)["state"]}
-    ok = out["worker"] == "ok" and out["backups"] in ("ok", "off")
+        out = {"worker": system.worker(db)["state"], "backups": system.backups(db)["state"],
+               "archiving": system.archiving(db)["state"]}
+    ok = out["worker"] == "ok" and out["backups"] in ("ok", "off") and out["archiving"] != "failing"
     return JSONResponse({"ok": ok, **out}, status_code=200 if ok else 503)

@@ -163,9 +163,11 @@ These are from the master plan and are **not** in this codebase:
 
 - **Phase 8 gaps:** classes in a block must keep the same lesson times. Approved leave reaches the cover list only when the staff record is linked to a login. Bus check-in is by name on a phone (no cards), messages go to the main parent only, and checks that sync more than an hour late are recorded but not texted. An SMS per child per trip costs money: the school chooses which ones to send.
 
-- **Phase 9 gaps:** everything runs on one server, so there is no failover, and a restore goes back to the last nightly backup (no point-in-time recovery). The off-site copy was tested against a folder, not a cloud account, and nothing deletes old off-site copies: set a lifecycle rule on the bucket. The `https` service was tested with a local certificate, not a public domain. Load test (`deploy/loadtest.py`, demo data, one machine): 100 people at once against 4 API workers gave 71 requests a second with no errors, p50 146 ms and p95 610 ms. The dashboard is the slowest page (p95 870 ms); one worker managed about 27 requests a second. Run it again on the real server before launch.
+- **Phase 9 gaps:** failover to the standby is started by hand (a command), not automatic, and a standby on the same server does not survive losing that server. The off-site copy was tested against a folder, not a cloud account, and nothing deletes old off-site copies: set a lifecycle rule on the bucket. The `https` service was tested with a local certificate, not a public domain. Load test (`deploy/loadtest.py`, demo data, one machine): 100 people at once against 4 API workers gave 71 requests a second with no errors, p50 146 ms and p95 610 ms. The dashboard is the slowest page (p95 870 ms); one worker managed about 27 requests a second. Since then the dashboard runs 31 queries instead of 42 (84 ms to 72 ms alone) and the grades page 10 instead of 21. Run it again on the real server before launch.
 
 ## Going to production
+
+The step-by-step launch guide, with the accounts to apply for and how to test each, is in [GO-LIVE.md](GO-LIVE.md). The steps below are the reference.
 
 1. On the server run `./deploy/setup.sh`, then **copy `BACKUP_PASSPHRASE` from `.env` to a safe place elsewhere**: without it no backup can be opened. Fill in `app.env` (steps 4 to 7) and start with `docker compose up -d --build`. `docker compose exec backend python -m app.manage check` lists what is not ready. With debug off the API refuses to start on a default secret, a superuser database role, or unprotected payment and message callbacks.
 2. Without Docker: connect the API and worker as a role that is not a superuser and has no BYPASSRLS (`ELIMU_DATABASE_URL`), and run `python -m app.migrate` as the owner in your deploy step with `ELIMU_DB_APP_ROLE` naming that role; set `ELIMU_AUTO_MIGRATE=false` for the API.
@@ -206,6 +208,32 @@ docker compose stop backend worker backup
 docker compose run --rm --no-deps backup swap          # the old database is kept under another name
 docker compose up -d
 ```
+
+### Restore to any minute
+
+The database also writes every change, compressed, to the `walarchive` volume (at least every 5 minutes), and each nightly run takes a physical base backup (`*.base.tar.gpg`, kept `BACKUP_KEEP_PITR_DAYS`, 7 days) and checks it opens. Together they restore the database as it was at any minute in that time, for example just before a mistaken bulk delete. With `BACKUP_REMOTE` set, the archive is also copied off-site, encrypted, every 5 minutes. A crash loses at most the last 5 minutes.
+
+```bash
+docker compose exec backup backup list                 # base backups, and the size of the WAL archive
+docker compose exec backup backup pitr elimubora-20261215-020000 "2026-12-15 10:14"   # Nairobi time
+docker compose stop backend worker backup
+docker compose run --rm --no-deps backup swap
+docker compose up -d
+```
+
+The time must be after the base backup was taken and before the newest archived change; otherwise it stops and says so. `/api/health/all` answers 503 when changes stop reaching the archive.
+
+### Standby database
+
+`docker compose --profile standby up -d` starts a second database that follows the main one change by change (tested: a new row reached it within a second) and refuses writes. If the main database is lost:
+
+```bash
+docker compose exec -u postgres standby pg_ctl promote -D /var/lib/postgresql/data
+# then in app.env point ELIMU_DATABASE_URL (and the migrate and backup services) at host "standby" instead of "db"
+docker compose up -d
+```
+
+On the same server it guards against a damaged database. To survive losing the whole server, run it on a second one: set `PRIMARY_HOST` there to the first server's private address, publish the main database's port 5432 on the private network only, and give it the same `POSTGRES_PASSWORD`.
 
 ## Layout
 

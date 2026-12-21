@@ -309,7 +309,7 @@ export default function Landing() {
             <strong>ElimuBora</strong> is built and run by {COMPANY}, Kenya.
             <div className="lp-foot-contact"><a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a><a href={WA("Hello Avinaya, I have a question about ElimuBora.")} target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
           </div>
-          <span><Link to="/login">Sign in</Link><a href="/platform">Partner portal</a></span>
+          <span><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
         </div>
       </footer>
     </div>

@@ -546,6 +546,11 @@ function System() {
         <Stat k="Open errors" v={data.errors_open} tone={data.errors_open ? "warn" : "good"} />
         <Stat k="Database" v={fileSize(data.database_bytes)} s={data.release ? `version ${data.release}` : undefined} />
       </div>
+      {data.archiving && data.archiving.state !== "off" && (
+        <div className={`muted small`}>Restore to any minute: {data.archiving.state === "failing"
+          ? <strong style={{ color: "var(--red, #b42318)" }}>changes are not reaching the WAL archive (last failure {dateTime(data.archiving.last_failed_at)}). Check the disk space.</strong>
+          : <>working{data.archiving.last_archived_at ? `, last archived ${dateTime(data.archiving.last_archived_at)}` : ""}.</>}</div>)}
+      {data.archiving?.state === "off" && <div className="muted small">Restore to any minute is off on this server (it is on with the Docker setup).</div>}
       <Errors onChange={reload} />
       <div className="grid g2" style={{ alignItems: "start" }}>
         <Card pad={false} title="Recent backups">{!b.recent.length ? <Empty>No backups yet. The backup service in docker-compose.yml makes one every night.</Empty> : (

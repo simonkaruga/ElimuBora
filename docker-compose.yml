@@ -23,13 +23,47 @@ services:
       POSTGRES_USER: elimubora
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./deploy/setup.sh first}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Run ./deploy/setup.sh first}
+    # Every change is also written, compressed, to the WAL archive (at least every 5 minutes), so a restore can
+    # go back to any minute after the latest nightly base backup (backup pitr), not only to last night.
+    entrypoint: ["/db-start.sh"]
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=5", "-c", "wal_keep_size=1GB",
+              "-c", "archive_mode=on", "-c", "archive_timeout=300",
+              "-c", "archive_command=if [ -f /wal/%f.gz ]; then gunzip -c /wal/%f.gz | cmp -s - %p; else gzip -c %p > /wal/%f.gz.part && mv /wal/%f.gz.part /wal/%f.gz; fi"]
     volumes:
       - dbdata:/var/lib/postgresql/data
+      - walarchive:/wal
+      - ./deploy/db-start.sh:/db-start.sh:ro
       - ./deploy/init-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+      - ./deploy/init-replication.sh:/docker-entrypoint-initdb.d/20-replication.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U elimubora -h 127.0.0.1"]  # over TCP: not ready during first-time set-up
       interval: 5s
       retries: 20
+    stop_grace_period: 60s
+
+  # A standby database that follows the main one change by change: `docker compose --profile standby up -d`.
+  # On this server it guards against a damaged database; on a second server (PRIMARY_HOST, with the main
+  # database's port reachable only over a private network) it also guards against losing this machine.
+  standby:
+    <<: *defaults
+    profiles: [standby]
+    image: postgres:16-alpine
+    shm_size: 256m
+    entrypoint: ["/standby-start.sh"]
+    environment:
+      PRIMARY_HOST: ${PRIMARY_HOST:-db}
+      POSTGRES_USER: elimubora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./deploy/setup.sh first}
+    volumes:
+      - standbydata:/var/lib/postgresql/data
+      - walarchive:/wal:ro
+      - ./deploy/standby-start.sh:/standby-start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U elimubora -h 127.0.0.1"]
+      interval: 10s
+      retries: 30
+    depends_on:
+      db: { condition: service_healthy }
     stop_grace_period: 60s
 
   # Runs once per "up": brings the database up to date as its owner, then exits.
@@ -99,8 +133,9 @@ services:
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
       BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-12}
       BACKUP_REMOTE: ${BACKUP_REMOTE:-}
+      BACKUP_KEEP_PITR_DAYS: ${BACKUP_KEEP_PITR_DAYS:-7}  # how far back a restore to any minute can reach
     env_file: [{ path: rclone.env, required: false }]  # RCLONE_CONFIG_... for the off-site copy
-    volumes: [backups:/backups]
+    volumes: [backups:/backups, walarchive:/wal]
     depends_on:
       migrate: { condition: service_completed_successfully }
     stop_grace_period: 5s
@@ -124,6 +159,8 @@ services:
     volumes: [clamdb:/var/lib/clamav]
 
 volumes:
+  walarchive:
+  standbydata:
   clamdb:
   dbdata:
   backups:
