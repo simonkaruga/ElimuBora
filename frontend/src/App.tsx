@@ -31,6 +31,7 @@ import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
 import Library from "./pages/Library";
+import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import Messages from "./pages/Messages";
 import MyHR from "./pages/MyHR";
@@ -295,6 +296,7 @@ export default function App() {
       <Route path="/platform/*" element={<Platform />} />
       <Route path="/apply/:slug" element={<Apply />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />
+      <Route path="/" element={!me ? <Landing /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
       <Route path="/*" element={!me ? <Navigate to="/login" /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
     </Routes>
   );

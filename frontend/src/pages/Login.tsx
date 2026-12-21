@@ -7,7 +7,7 @@ type Mode = "staff" | "parent" | "learner" | "signup" | "reset";
 
 export default function Login() {
   const { signIn } = useAuth();
-  const [mode, setMode] = useState<Mode>("parent");
+  const [mode, setMode] = useState<Mode>(() => (new URLSearchParams(location.search).get("mode") === "signup" ? "signup" : "parent"));
   const [err, setErr] = useState<string | null>(null);
   const [bye, setBye] = useState(() => !!sessionStorage.getItem("eb_bye"));
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export default function Login() {
   return (
     <div className="auth">
       <div className="auth-hero">
-        <div className="brand" style={{ padding: 0 }}><img src="/icon.svg" alt="" width={32} /> ElimuBora</div>
+        <a href="/" className="brand" style={{ padding: 0 }}><img src="/icon.svg" alt="" width={32} /> ElimuBora</a>
         <div>
           <h1>One school system. Fees that reconcile themselves.</h1>
           <ul>
