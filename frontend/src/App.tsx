@@ -167,6 +167,27 @@ function Shell() {
   const here = loc.pathname.startsWith("/receipts/") ? "fees" : groups.flatMap(([, items]) => items).find((i) => i.to !== "/" && under(i.to))?.feature;
   const others = me.memberships.filter((m) => m.membership_id !== me.active.membership_id);
 
+  // long unpaid: staff other than the director are shut out until the school pays (the director can still pay)
+  if (billing?.staff_blocked && me.active.role !== "director" && !me.support) {
+    return (
+      <main className="paused" role="alert">
+        <img src="/brand/mark-128.png" alt="" width={64} height={64} />
+        <h1>{me.school.name} is paused</h1>
+        <p>{billing.message}</p>
+        <p className="muted">Ask your director to pay ElimuBora. Your account works again as soon as it is paid; nothing in the school's records is lost.</p>
+        <div className="row" style={{ justifyContent: "center" }}>
+          {others.length > 0 && others.map((m) => (
+            <button key={m.membership_id} className="btn" onClick={async () => {
+              const r = await api(`/auth/use/${m.membership_id}`, { method: "POST" });
+              localStorage.setItem("eb_token", r.token);
+              location.href = "/";
+            }}>Open {m.school}</button>))}
+          <button className="btn primary" onClick={signOut}>Sign out</button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div className="shell">
       <aside className={`side ${open ? "open" : ""}`}>
@@ -241,7 +262,8 @@ function Shell() {
         {notice && !loc.search.includes("tab=subscription") && (
           <div className={`billing-bar ${billing?.read_only ? "stop" : billing?.status === "past_due" ? "warn" : ""}`}>
             <span>{notice}</span>
-            {money && <Link to="/setup?tab=subscription">Plan & billing</Link>}
+            {money && <Link className={billing?.read_only || billing?.status === "past_due" ? "btn sm primary" : undefined} to="/setup?tab=subscription">
+              {billing?.read_only || billing?.status === "past_due" ? "Pay now" : "Plan & billing"}</Link>}
           </div>
         )}
         {me.support && <SupportBanner until={me.support.ends_at} reason={me.support.reason} />}

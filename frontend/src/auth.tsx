@@ -5,6 +5,8 @@ import { api, Json, session } from "./api";
 export type Billing = {
   features: string[]; status?: string; read_only?: boolean; plan?: string; effective_plan?: string; pending_plan?: string | null;
   trial_days_left?: number | null; message?: string | null;
+  /** long unpaid: only the director can sign in, to pay or download the school's records */
+  staff_blocked?: boolean; locked_days?: number; blocks_on?: string | null;
 };
 
 export type Me = {
