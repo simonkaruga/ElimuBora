@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import Ctx, _payload, _user, bearer, mfa_enabled, require
-from ..models import (AgentCommission, AgentLead, AgentSchool, Learner, PlatformInvoice, PlatformPayment, PlatformStkRequest,
+from ..deps import STAFF, Ctx, _payload, _user, bearer, mfa_enabled, require
+from ..models import (AgentCommission, AgentLead, AgentSchool, AuditLog, Learner, Membership, PlatformInvoice, PlatformPayment, PlatformStkRequest,
                       ErrorEvent, PlatformUser, Tenant, User, UserMfa)
 from ..security import (hash_password, hash_recovery, make_token, new_recovery_codes, new_totp_secret, otpauth_uri,
                         totp_match, verify_password)
@@ -265,6 +265,191 @@ def update_school(tenant_id: int, body: SchoolPatch, who=Depends(platform_user("
     audit(db, t.id, user.id, "platform.school_updated", "tenant", t.id, **body.model_dump(mode="json", exclude_unset=True))
     db.commit()
     return {"id": t.id, "plan": t.plan, "trial_ends_on": t.trial_ends_on, "status": (t.settings or {}).get("platform_status", "active")}
+
+
+# ----------------------------------------------------------------------------------------------- super admin
+# Avinaya runs every school from here: open a school with its head, see its staff, add an administrator, help
+# someone locked out, switch an account off. Every action is written to the school's activity log as platform.*
+
+SCHOOL_ADMIN_ROLES = ("director", "principal", "deputy", "bursar")
+
+
+def _school(db: Session, tenant_id: int) -> Tenant:
+    t = db.get(Tenant, tenant_id)
+    if t is None:
+        raise HTTPException(404, "School not found")
+    return t
+
+
+def _temp_password() -> str:
+    """Read out over the phone, so no letters that look alike. The person chooses their own after confirming
+    their phone, because the account is marked as having a password someone else chose."""
+    import secrets
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+
+
+class NewSchoolIn(BaseModel):
+    school_name: str = Field(min_length=3, max_length=200)
+    kind: str = Field("private", pattern="^(private|public)$")
+    levels: list[str] = ["pre_primary", "primary", "junior"]
+    county: str | None = Field(None, max_length=80)
+    plan: str = Field("core", pattern="^(free|core|complete)$")
+    head_name: str = Field(min_length=2, max_length=120)
+    head_phone: str
+    head_email: str | None = Field(None, max_length=200)
+
+
+@router.post("/schools")
+def open_school(body: NewSchoolIn, who=Depends(platform_user("admin"))):
+    """Open a school on behalf of its head. Returns a one-time password to give them by phone."""
+    db, user, _pu = who
+    temp = _temp_password()
+    existing = db.scalar(select(User).where(User.phone == normalize_phone(body.head_phone)))
+    head, _m, tenant = create_school(db, SignupIn(
+        school_name=body.school_name, kind=body.kind, levels=body.levels, county=body.county, full_name=body.head_name,
+        phone=body.head_phone, email=body.head_email, password=temp, plan=body.plan), trusted=True)
+    audit(db, tenant.id, user.id, "platform.school_opened", "tenant", tenant.id, by=user.full_name, head=head.phone)
+    db.commit()
+    keeps = bool(existing is not None and existing.password_hash)  # create_school leaves an existing password alone
+    return {"id": tenant.id, "name": tenant.name, "slug": tenant.slug, "head_phone": head.phone,
+            "temp_password": None if keeps else temp, "own_password": keeps}
+
+
+@router.get("/schools/{tenant_id}")
+def school_detail(tenant_id: int, who=Depends(platform_user("admin"))):
+    db = who[0]
+    t = _school(db, tenant_id)
+    st = billing.state(db, t)
+    rows = db.execute(select(Membership, User).join(User, User.id == Membership.user_id)
+                      .where(Membership.tenant_id == t.id, Membership.role.in_(STAFF))
+                      .order_by(Membership.is_active.desc(), Membership.role, User.full_name)).all()
+    mfa_on = {uid for (uid,) in db.execute(select(UserMfa.user_id).where(
+        UserMfa.user_id.in_([u.id for _m, u in rows] or [0]), UserMfa.enabled_at.is_not(None)))}
+    platform_ids = {uid for (uid,) in db.execute(select(PlatformUser.user_id))}
+    staff = [{"membership_id": m.id, "user_id": u.id, "name": u.full_name, "phone": u.phone, "email": u.email,
+              "role": m.role, "active": m.is_active and u.is_active, "two_step": u.id in mfa_on,
+              "must_choose_password": u.password_tenant_id is not None, "avinaya": u.id in platform_ids} for m, u in rows]
+    log = db.execute(select(AuditLog, User.full_name).outerjoin(User, User.id == AuditLog.user_id)
+                     .where(AuditLog.tenant_id == t.id).order_by(AuditLog.at.desc()).limit(30)).all()
+    return {"id": t.id, "name": t.name, "slug": t.slug, "county": t.county, "kind": t.kind, "plan": t.plan,
+            "phone": t.phone, "email": t.email, "paybill": t.mpesa_shortcode, "created_at": t.created_at,
+            "status": (t.settings or {}).get("platform_status", "active"), "billing": st,
+            "learners": int(db.scalar(select(func.count()).where(Learner.tenant_id == t.id, Learner.status == "active")) or 0),
+            "staff": staff,
+            "activity": [{"at": a.at, "action": a.action, "by": name, "data": a.data} for a, name in log]}
+
+
+class SchoolAdminIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    phone: str
+    email: str | None = Field(None, max_length=200)
+    role: str = Field("principal", pattern="^(director|principal|deputy|bursar)$")
+
+
+@router.post("/schools/{tenant_id}/admins")
+def add_school_admin(tenant_id: int, body: SchoolAdminIn, who=Depends(platform_user("admin"))):
+    """Give a school a director, principal, deputy or bursar. A new person gets a one-time password."""
+    db, user, _pu = who
+    t = _school(db, tenant_id)
+    phone = normalize_phone(body.phone)
+    if not phone:
+        raise HTTPException(422, "Enter a valid Kenyan phone number")
+    person = db.scalar(select(User).where(User.phone == phone))
+    temp = None
+    if person is None:
+        temp = _temp_password()
+        person = User(full_name=body.full_name.strip(), phone=phone, email=(body.email or "").strip().lower() or None,
+                      password_hash=hash_password(temp), password_tenant_id=t.id)
+        db.add(person)
+        db.flush()
+    elif not person.password_hash:  # a parent so far: give them a first password for this school
+        temp = _temp_password()
+        person.password_hash, person.password_tenant_id = hash_password(temp), t.id
+    m = db.scalar(select(Membership).where(Membership.user_id == person.id, Membership.tenant_id == t.id,
+                                           Membership.role == body.role))
+    if m is not None and m.is_active:
+        raise HTTPException(409, f"{person.full_name} is already {body.role} of {t.name}")
+    if m is None:
+        m = Membership(user_id=person.id, tenant_id=t.id, role=body.role)
+        db.add(m)
+    m.is_active = True
+    db.flush()
+    audit(db, t.id, user.id, "platform.admin_added", "user", person.id, role=body.role, by=user.full_name)
+    db.commit()
+    return {"membership_id": m.id, "user_id": person.id, "name": person.full_name, "phone": person.phone,
+            "role": m.role, "temp_password": temp}
+
+
+def _membership(db: Session, tenant_id: int, membership_id: int) -> tuple[Membership, User]:
+    m = db.get(Membership, membership_id)
+    if m is None or m.tenant_id != tenant_id or m.role not in STAFF:
+        raise HTTPException(404, "Staff member not found")
+    return m, db.get(User, m.user_id)
+
+
+@router.post("/schools/{tenant_id}/staff/{membership_id}/reset-password")
+def reset_staff_password(tenant_id: int, membership_id: int, who=Depends(platform_user("admin"))):
+    """For someone locked out: a one-time password, read to them by phone. They are signed out everywhere and
+    must confirm their phone and choose their own password at the next sign-in."""
+    db, user, _pu = who
+    m, person = _membership(db, tenant_id, membership_id)
+    if db.scalar(select(PlatformUser.id).where(PlatformUser.user_id == person.id)):
+        raise HTTPException(403, "This is an Avinaya account: reset it on the server with python -m app.manage")
+    if mfa_enabled(db, person.id):
+        raise HTTPException(409, "This person uses two-step sign-in: they can reset with “Forgot password” and "
+                                 "their authenticator, or use a recovery code")
+    temp = _temp_password()
+    person.password_hash, person.password_tenant_id = hash_password(temp), tenant_id
+    person.session_version = User.session_version + 1
+    throttle.clear(f"login:{person.phone}")
+    audit(db, tenant_id, user.id, "platform.password_reset", "user", person.id, by=user.full_name)
+    db.commit()
+    return {"name": person.full_name, "phone": person.phone, "temp_password": temp}
+
+
+class ActiveIn(BaseModel):
+    active: bool
+
+
+@router.post("/schools/{tenant_id}/staff/{membership_id}/active")
+def set_staff_active(tenant_id: int, membership_id: int, body: ActiveIn, who=Depends(platform_user("admin"))):
+    """Switch a staff account in this school off (it is signed out at once) or back on."""
+    db, user, _pu = who
+    m, person = _membership(db, tenant_id, membership_id)
+    if not body.active and m.role == "director":
+        others = db.scalar(select(func.count()).where(Membership.tenant_id == tenant_id, Membership.role == "director",
+                                                       Membership.is_active, Membership.id != m.id))
+        if not others:
+            raise HTTPException(409, "This is the school's only director: add another director first")
+    m.is_active = body.active
+    if not body.active:
+        person.session_version = User.session_version + 1
+    audit(db, tenant_id, user.id, "platform.staff_" + ("activated" if body.active else "deactivated"),
+          "membership", m.id, by=user.full_name)
+    db.commit()
+    return {"membership_id": m.id, "active": m.is_active}
+
+
+@router.get("/activity")
+def activity(who=Depends(platform_user("admin"))):
+    """What Avinaya's people did across all schools, newest first."""
+    db = who[0]
+    rows = db.execute(select(AuditLog, User.full_name, Tenant.name).outerjoin(User, User.id == AuditLog.user_id)
+                      .join(Tenant, Tenant.id == AuditLog.tenant_id)
+                      .where(AuditLog.action.like("platform.%")).order_by(AuditLog.at.desc()).limit(200)).all()
+    return [{"at": a.at, "action": a.action, "by": by, "school": school, "school_id": a.tenant_id, "data": a.data}
+            for a, by, school in rows]
+
+
+@router.get("/team")
+def team(who=Depends(platform_user("admin"))):
+    """Avinaya's platform admins. Added and removed on the server only (python -m app.manage)."""
+    db = who[0]
+    rows = db.execute(select(PlatformUser, User).join(User, User.id == PlatformUser.user_id)
+                      .where(PlatformUser.role == "admin").order_by(PlatformUser.is_active.desc(), User.full_name)).all()
+    return [{"name": u.full_name, "phone": u.phone, "active": pu.is_active, "two_step": mfa_enabled(db, u.id),
+             "since": pu.created_at} for pu, u in rows]
 
 
 @router.post("/invoices/generate")

@@ -140,3 +140,80 @@ def test_callbacks_fail_closed_when_the_secret_is_unset(client, monkeypatch):
     monkeypatch.setattr(s, "debug", False)
     monkeypatch.setattr(s, "whatsapp_app_secret", "")
     assert client.post("/api/whatsapp/webhook", json={"entry": []}).status_code == 403
+
+
+# ------------------------------------------------------------------ super admin panel
+
+def _admin_session(client):
+    phone = _admin(client)
+    return as_token(client, _login(client, phone).json()["token"])
+
+
+def _sign_in(client, phone, password):
+    return client.post("/api/auth/login", json={"identifier": phone, "password": password})
+
+
+def test_avinaya_opens_a_school_and_manages_its_admins(client):
+    av = _admin_session(client)
+    head = unique_phone()
+    made = av.post("/api/platform/schools", {"school_name": f"Avinaya Pilot {head}", "head_name": "Mary Head",
+                                             "head_phone": head, "county": "Nakuru", "plan": "complete"})
+    assert made["temp_password"] and made["own_password"] is False
+    assert _sign_in(client, head, made["temp_password"]).status_code == 200  # the head can sign in with it
+    sid = made["id"]
+    detail = av.get(f"/api/platform/schools/{sid}")
+    assert detail["plan"] == "complete" and [s["role"] for s in detail["staff"]] == ["director"]
+    assert detail["staff"][0]["must_choose_password"] is True
+    assert any(a["action"] == "platform.school_opened" for a in detail["activity"])
+
+    # a bursar, then the same role again is refused
+    bursar = unique_phone()
+    added = av.post(f"/api/platform/schools/{sid}/admins", {"full_name": "Ben Bursar", "phone": bursar, "role": "bursar"})
+    assert added["temp_password"] and _sign_in(client, bursar, added["temp_password"]).status_code == 200
+    av.post(f"/api/platform/schools/{sid}/admins", {"full_name": "Ben Bursar", "phone": bursar, "role": "bursar"}, expect=409)
+
+    # locked out: a new one-time password, the old sessions end
+    old = as_token(client, _sign_in(client, bursar, added["temp_password"]).json()["token"])
+    reset = av.post(f"/api/platform/schools/{sid}/staff/{added['membership_id']}/reset-password")
+    assert reset["temp_password"] != added["temp_password"]
+    old.get("/api/auth/me", expect=401)
+    assert _sign_in(client, bursar, added["temp_password"]).status_code == 401
+    assert _sign_in(client, bursar, reset["temp_password"]).status_code == 200
+
+    # switch the bursar off and on; the only director cannot be switched off
+    av.post(f"/api/platform/schools/{sid}/staff/{added['membership_id']}/active", {"active": False})
+    director = next(s for s in av.get(f"/api/platform/schools/{sid}")["staff"] if s["role"] == "director")
+    av.post(f"/api/platform/schools/{sid}/staff/{director['membership_id']}/active", {"active": False}, expect=409)
+    av.post(f"/api/platform/schools/{sid}/staff/{added['membership_id']}/active", {"active": True})
+
+    acts = {a["action"] for a in av.get("/api/platform/activity") if a["school_id"] == sid}
+    assert {"platform.school_opened", "platform.admin_added", "platform.password_reset",
+            "platform.staff_deactivated", "platform.staff_activated"} <= acts
+    assert any(t["phone"] for t in av.get("/api/platform/team"))
+
+
+def test_an_existing_account_keeps_its_own_password(client, school):
+    av = _admin_session(client)
+    made = av.post("/api/platform/schools", {"school_name": f"Second School {school.phone}", "head_name": "Dir Ector",
+                                             "head_phone": school.phone})
+    assert made["temp_password"] is None and made["own_password"] is True
+    assert _sign_in(client, school.phone, "password123").status_code == 200
+
+
+def test_only_avinaya_admins_reach_the_panel(client, school):
+    av = _admin_session(client)
+    agent = av.post("/api/platform/agents", {"full_name": "Field Agent", "phone": unique_phone(),
+                                             "password": "password123", "commission_pct": 10})
+    ag = as_token(client, client.post("/api/platform/login", json={"identifier": agent["phone"],
+                                                                   "password": "password123"}).json()["token"])
+    body = {"school_name": "Sneaky School", "head_name": "X Y", "head_phone": unique_phone()}
+    for s in (ag, school):  # an agent, and a school's own director
+        s.post("/api/platform/schools", body, expect=403)
+        s.get("/api/platform/activity", expect=403)
+    # an Avinaya account is never reset from the panel, even if it also works at a school
+    admin_phone = _admin(client)
+    sid = av.post("/api/platform/schools", {"school_name": f"Mixed {admin_phone}", "head_name": "Avi Naya",
+                                            "head_phone": admin_phone})["id"]
+    mid = av.get(f"/api/platform/schools/{sid}")["staff"][0]["membership_id"]
+    av.post(f"/api/platform/schools/{sid}/staff/{mid}/reset-password", expect=403)
+    av.get("/api/platform/schools/999999999", expect=404)

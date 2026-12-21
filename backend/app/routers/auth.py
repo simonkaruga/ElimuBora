@@ -69,9 +69,10 @@ class SignupIn(BaseModel):
     plan: str = Field("core", pattern="^(free|core|complete)$")
 
 
-def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Membership, Tenant]:
+def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False) -> tuple[User, Membership, Tenant]:
     """A new school with its director, calendar, grades, vote heads and rubrics. Flushes; the caller commits.
-    agent: a PlatformUser to credit (agent-assisted signup) — else body.agent_code is looked up."""
+    agent: a PlatformUser to credit (agent-assisted signup) — else body.agent_code is looked up.
+    trusted: opened by an Avinaya admin, so an existing account is made head without its password."""
     from ..models import AgentLead, AgentSchool, PlatformUser
     if agent is None and body.agent_code:
         agent = db.scalar(select(PlatformUser).where(func.upper(PlatformUser.agent_code) == body.agent_code.strip()
@@ -84,8 +85,9 @@ def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Member
     email = body.email.strip().lower() if body.email else None
     user = db.scalar(select(User).where(or_(User.phone == phone, User.email == email) if email else User.phone == phone))
     key = f"login:{(user.phone if user else None) or phone}"
-    throttle.check(key)
-    if user and user.password_hash and not verify_password(body.password, user.password_hash):
+    if not trusted:
+        throttle.check(key)
+    if not trusted and user and user.password_hash and not verify_password(body.password, user.password_hash):
         throttle.fail(key)  # guessing here counts like guessing at the sign-in page
         raise HTTPException(409, "That phone or email already has an account; sign in with its password")
     slug_base = re.sub(r"[^a-z0-9]+", "-", body.school_name.lower()).strip("-")[:60] or "school"

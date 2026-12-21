@@ -115,19 +115,21 @@ function usePapi<T = Json>(path: string) {
 
 // ------------------------------------------------------------------ admin
 
-type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions" | "system";
+type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions" | "activity" | "team" | "system";
 
 function Admin() {
   const [tab, setTab] = useState<ATab>("overview");
   return (
     <div className="stack">
-      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"], ["system", "System"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"], ["activity", "Activity"], ["team", "Team"], ["system", "System"]]} />
       {tab === "overview" && <Overview />}
       {tab === "schools" && <Schools />}
       {tab === "invoices" && <Invoices />}
       {tab === "payments" && <Payments />}
       {tab === "agents" && <Agents />}
       {tab === "commissions" && <Commissions />}
+      {tab === "activity" && <Activity />}
+      {tab === "team" && <Team />}
       {tab === "system" && <System />}
     </div>
   );
@@ -157,6 +159,10 @@ function Overview() {
 function Schools() {
   const { data, reload } = usePapi<Json[]>("/schools");
   const { run } = useAction();
+  const [q, setQ] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
+  const shown = (data || []).filter((s) => !q || `${s.name} ${s.county || ""} ${s.slug}`.toLowerCase().includes(q.toLowerCase()));
   const patch = (id: number, body: Json) => run(() => papi(`/schools/${id}`, { method: "PATCH", body }), "Saved").then(reload);
   const trial = (s: Json) => {
     const d = prompt(`${s.name}: last day of the free trial (YYYY-MM-DD). Leave blank to end it now.`, s.trial_ends_on || "");
@@ -171,12 +177,16 @@ function Schools() {
     patch(s.id, { storage_limit_mb: d.trim() ? Number(d) : null });
   };
   return (
-    <Card pad={false} title={data ? `${data.length} schools` : "Schools"}>
-      {!data ? <Loading /> : <div className="table-wrap"><table>
+    <Card pad={false} title={data ? `${data.length} schools` : "Schools"}
+      actions={<div className="row"><input type="search" placeholder="Find a school" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} />
+        <button className="btn primary" onClick={() => setOpening(true)}>Open a school</button></div>}>
+      {opening && <OpenSchool onClose={() => setOpening(false)} onDone={(id) => { setOpening(false); reload(); setOpen(id); }} />}
+      {open !== null && <SchoolPanel id={open} onClose={() => { setOpen(null); reload(); }} />}
+      {!data ? <Loading /> : shown.length === 0 ? <Empty>{q ? "No school matches that search." : "No schools yet. Open the first one with “Open a school”."}</Empty> : <div className="table-wrap"><table>
         <thead><tr><th>School</th><th>Agent</th><th className="num">Learners</th><th className="num">Per term</th><th className="num">Unpaid</th><th>Plan</th><th>Billing</th><th>Account</th></tr></thead>
-        <tbody>{data.map((s) => (
+        <tbody>{shown.map((s) => (
           <tr key={s.id}>
-            <td><strong>{s.name}</strong><div className="muted small">{s.county || "—"} · since {date(s.signed_on)}</div></td>
+            <td><button className="linkish" onClick={() => setOpen(s.id)}><strong>{s.name}</strong></button><div className="muted small">{s.county || "—"} · since {date(s.signed_on)}</div></td>
             <td>{s.agent || <span className="muted">self-serve</span>}</td>
             <td className="num">{s.learners}</td><td className="num">{kes(s.term_value_cents)}</td>
             <td className="num">{s.unpaid_cents ? <span className="owe">{kes(s.unpaid_cents)}</span> : "—"}</td>
@@ -187,6 +197,155 @@ function Schools() {
               <button className="btn sm ghost" onClick={() => space(s)}>{s.storage_limit_mb !== null ? `${s.storage_limit_mb.toLocaleString()} MB files` : "File space"}</button></td>
           </tr>))}</tbody></table></div>}
     </Card>
+  );
+}
+
+/** A password someone else chose, shown once, to read out by phone. */
+function OneTime({ name, phone, password }: { name: string; phone: string; password: string }) {
+  return (
+    <Alert tone="warn">
+      <strong>Give this to {name} by phone ({phone}). It is shown only now.</strong>
+      <div className="secret" style={{ margin: "8px 0", fontSize: 20 }}>{password}</div>
+      They sign in at the school sign-in page with their phone number and this password, then confirm their phone by SMS and choose their own password.
+      <div style={{ marginTop: 8 }}><button className="btn sm" onClick={() => navigator.clipboard?.writeText(password).then(() => toast("Copied"))}>Copy</button></div>
+    </Alert>
+  );
+}
+
+const LEVELS: [string, string][] = [["pre_primary", "Pre-primary"], ["primary", "Primary (Grades 1–6)"], ["junior", "Junior school (Grades 7–9)"], ["senior", "Senior school (Grades 10–12)"]];
+
+function OpenSchool({ onClose, onDone }: { onClose: () => void; onDone: (id: number) => void }) {
+  const { busy, run } = useAction();
+  const { f, bind, setF } = useForm({ school_name: "", county: "", kind: "private", plan: "core", head_name: "", head_phone: "", head_email: "" });
+  const [levels, setLevels] = useState<string[]>(["pre_primary", "primary", "junior"]);
+  const [made, setMade] = useState<Json | null>(null);
+  if (made) return (
+    <Modal title={`${made.name} is open`} onClose={() => onDone(made.id)} footer={<button className="btn primary" onClick={() => onDone(made.id)}>Open the school's page</button>}>
+      {made.temp_password ? <OneTime name="the head" phone={made.head_phone} password={made.temp_password} />
+        : <Alert tone="ok">{made.head_phone} already had an ElimuBora account: they sign in with their own password and will find the new school there.</Alert>}
+      <p className="muted">School code for learner sign-in: <strong>{made.slug}</strong></p>
+    </Modal>
+  );
+  return (
+    <Modal title="Open a school" onClose={onClose} wide footer={<>
+      <button className="btn ghost" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || !f.school_name || !f.head_name || !f.head_phone || !levels.length}
+        onClick={() => run(() => papi("/schools", { body: { ...f, head_email: f.head_email || null, county: f.county || null, levels } }), "School opened").then((r) => r && setMade(r))}>Open the school</button></>}>
+      <div className="form grid g2">
+        <Field label="School name" full><input autoFocus {...bind("school_name")} placeholder="e.g. Baraka Academy, Nakuru" /></Field>
+        <Field label="County"><input {...bind("county")} /></Field>
+        <Field label="Type"><select {...bind("kind")}><option value="private">Private</option><option value="public">Public</option></select></Field>
+        <Field label="Plan"><select {...bind("plan")}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select></Field>
+        <Field label="Levels the school teaches" full>
+          <div className="row" style={{ flexWrap: "wrap", gap: 14 }}>{LEVELS.map(([k, l]) => (
+            <label key={k} className="row" style={{ gap: 6, fontWeight: 400 }}><input type="checkbox" checked={levels.includes(k)} onChange={(e) => setLevels(e.target.checked ? [...levels, k] : levels.filter((x) => x !== k))} />{l}</label>))}</div>
+        </Field>
+        <Field label="Head of the school (director)"><input {...bind("head_name")} placeholder="Full name" /></Field>
+        <Field label="Head's phone"><input {...bind("head_phone")} inputMode="tel" placeholder="07…" /></Field>
+        <Field label="Head's email (optional)" full><input {...bind("head_email")} type="email" /></Field>
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>The head gets a one-time password from you. The school starts with the usual free trial and the calendar, grades and fee vote heads set up.{" "}
+        <button className="linkish" onClick={() => setF({ ...f, plan: "complete" })}>Use Complete</button> for a pilot school.</p>
+    </Modal>
+  );
+}
+
+const ROLE_NAME: Record<string, string> = { director: "Director", principal: "Principal", deputy: "Deputy", bursar: "Bursar", teacher: "Teacher", staff: "Staff" };
+
+function SchoolPanel({ id, onClose }: { id: number; onClose: () => void }) {
+  const { data, reload } = usePapi(`/schools/${id}`);
+  const { busy, run } = useAction();
+  const [pw, setPw] = useState<Json | null>(null);
+  const [adding, setAdding] = useState(false);
+  const { f, bind, reset } = useForm({ full_name: "", phone: "", email: "", role: "principal" });
+  if (!data) return <Modal title="School" onClose={onClose} wide><Loading /></Modal>;
+  const reset_pw = (m: Json) => confirm(`Give ${m.name} a new one-time password? They are signed out everywhere now.`) &&
+    run(() => papi(`/schools/${id}/staff/${m.membership_id}/reset-password`, { body: {} })).then((r) => { if (r) { setPw(r); reload(); } });
+  const toggle = (m: Json) => (m.active ? confirm(`Switch off ${m.name}'s account at ${data.name}? They are signed out at once.`) : true) &&
+    run(() => papi(`/schools/${id}/staff/${m.membership_id}/active`, { body: { active: !m.active } }), m.active ? "Switched off" : "Switched on").then(reload);
+  const add = () => run(() => papi(`/schools/${id}/admins`, { body: { ...f, email: f.email || null } }), "Added").then((r) => {
+    if (!r) return;
+    if (r.temp_password) setPw(r);
+    reset(); setAdding(false); reload();
+  });
+  const b = data.billing || {};
+  return (
+    <Modal title={data.name} onClose={onClose} wide>
+      <div className="stack">
+        <div className="grid g4">
+          <Stat k="Plan" v={data.plan[0].toUpperCase() + data.plan.slice(1)} s={b.trial_ends_on ? `trial to ${date(b.trial_ends_on)}` : b.status} />
+          <Stat k="Account" v={data.status[0].toUpperCase() + data.status.slice(1)} tone={data.status === "active" ? "good" : "warn"} />
+          <Stat k="Learners" v={data.learners} />
+          <Stat k="Paybill" v={data.paybill || "not set"} s={`code ${data.slug}`} />
+        </div>
+        <div className="muted small">{[data.county, data.kind, data.phone, data.email].filter(Boolean).join(" · ")} · opened {date(data.created_at)}</div>
+        {pw && <OneTime name={pw.name} phone={pw.phone} password={pw.temp_password} />}
+        <Card pad={false} title="People who run the school" actions={!adding && <button className="btn sm primary" onClick={() => setAdding(true)}>Add an administrator</button>}>
+          {adding && (
+            <div className="card-pad stack" style={{ borderBottom: "1px solid var(--line)" }}>
+              <div className="form grid g4">
+                <Field label="Full name"><input autoFocus {...bind("full_name")} /></Field>
+                <Field label="Phone"><input {...bind("phone")} inputMode="tel" placeholder="07…" /></Field>
+                <Field label="Email (optional)"><input {...bind("email")} type="email" /></Field>
+                <Field label="Role"><select {...bind("role")}><option value="director">Director</option><option value="principal">Principal</option><option value="deputy">Deputy</option><option value="bursar">Bursar</option></select></Field>
+              </div>
+              <div className="row"><button className="btn primary" disabled={busy || !f.full_name || !f.phone} onClick={add}>Add</button><button className="btn ghost" onClick={() => { reset(); setAdding(false); }}>Cancel</button></div>
+            </div>)}
+          {!data.staff.length ? <Empty>No staff yet.</Empty> : <div className="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Role</th><th>Sign-in</th><th></th></tr></thead>
+            <tbody>{data.staff.map((m: Json) => (
+              <tr key={m.membership_id} style={m.active ? undefined : { opacity: .55 }}>
+                <td><strong>{m.name}</strong>{m.avinaya && <Badge tone="blue">Avinaya</Badge>}<div className="muted small">{m.phone}{m.email && ` · ${m.email}`}</div></td>
+                <td>{ROLE_NAME[m.role] || m.role}</td>
+                <td>{!m.active ? <Badge tone="red">switched off</Badge> : m.must_choose_password ? <Badge tone="amber">first sign-in pending</Badge> : <Badge tone="green">own password</Badge>}
+                  {m.two_step && <Badge tone="blue">two-step</Badge>}</td>
+                <td className="num"><div className="row" style={{ justifyContent: "flex-end" }}>
+                  {m.active && !m.avinaya && !m.two_step && <button className="btn sm" disabled={busy} onClick={() => reset_pw(m)}>New password</button>}
+                  <button className="btn sm ghost" disabled={busy} onClick={() => toggle(m)}>{m.active ? "Switch off" : "Switch on"}</button></div></td>
+              </tr>))}</tbody></table></div>}
+        </Card>
+        <Card pad={false} title="Recent activity">
+          {!data.activity.length ? <Empty>Nothing yet.</Empty> : <div className="table-wrap"><table><tbody>{data.activity.map((a: Json, i: number) => (
+            <tr key={i}><td className="muted small" style={{ whiteSpace: "nowrap" }}>{dateTime(a.at)}</td><td>{say(a.action)}</td><td className="muted">{a.by || "—"}</td></tr>))}</tbody></table></div>}
+        </Card>
+      </div>
+    </Modal>
+  );
+}
+
+const SAY: Record<string, string> = {
+  "platform.school_opened": "Avinaya opened the school", "platform.admin_added": "Avinaya added an administrator",
+  "platform.password_reset": "Avinaya gave a one-time password", "platform.staff_deactivated": "Avinaya switched an account off",
+  "platform.staff_activated": "Avinaya switched an account on", "platform.school_updated": "Avinaya changed the plan or account",
+};
+const say = (a: string) => SAY[a] || a.replace(/[._]/g, " ");
+
+function Activity() {
+  const { data } = usePapi<Json[]>("/activity");
+  return (
+    <Card pad={false} title="What Avinaya's team did">
+      {!data ? <Loading /> : !data.length ? <Empty>Nothing yet. Opening schools, adding administrators and password help show up here.</Empty> : (
+        <div className="table-wrap"><table><thead><tr><th>When</th><th>What</th><th>School</th><th>Who</th></tr></thead>
+          <tbody>{data.map((a, i) => (
+            <tr key={i}><td className="muted small" style={{ whiteSpace: "nowrap" }}>{dateTime(a.at)}</td><td>{say(a.action)}{a.data?.role && <span className="muted"> ({a.data.role})</span>}</td>
+              <td>{a.school}</td><td className="muted">{a.by || "—"}</td></tr>))}</tbody></table></div>)}
+    </Card>
+  );
+}
+
+function Team() {
+  const { data } = usePapi<Json[]>("/team");
+  return (
+    <div className="stack">
+      <Alert tone="info">Avinaya's platform admins are added and removed on the server only, so nobody can give themselves control through the website:
+        <div className="secret" style={{ marginTop: 6 }}>python -m app.manage create-admin --phone 07… --name "…"<br />python -m app.manage remove-admin --phone 07…</div></Alert>
+      <Card pad={false} title="Platform admins">
+        {!data ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Two-step sign-in</th><th>Since</th></tr></thead>
+          <tbody>{data.map((t) => (
+            <tr key={t.phone} style={t.active ? undefined : { opacity: .55 }}><td><strong>{t.name}</strong>{!t.active && <Badge tone="red">removed</Badge>}</td><td>{t.phone}</td>
+              <td>{t.two_step ? <Badge tone="green">on</Badge> : <Badge tone="amber">off</Badge>}</td><td className="muted">{date(t.since)}</td></tr>))}</tbody></table></div>}
+      </Card>
+    </div>
   );
 }
 
