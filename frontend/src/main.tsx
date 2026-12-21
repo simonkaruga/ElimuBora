@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { reportError, session } from "./api";
+import { captureSource } from "./attribution";
 import { AuthProvider } from "./auth";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles.css";
@@ -22,6 +23,8 @@ if (location.pathname === "/support" && location.hash.length > 20) {
   session.startSupport(location.hash.slice(1));
   history.replaceState(null, "", "/");
 }
+
+captureSource();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

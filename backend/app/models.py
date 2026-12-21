@@ -1314,7 +1314,9 @@ class AgentSchool(Base):
 class AgentLead(Base):
     __tablename__ = "agent_leads"
     id: Mapped[int] = mapped_column(primary_key=True)
-    agent_id: Mapped[int] = mapped_column(ForeignKey("platform_users.id"), index=True)
+    # None: came in through the website and is waiting for Avinaya to call or hand it to an agent
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("platform_users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(10), default="school", server_default="school")  # school | agent
     school_name: Mapped[str] = mapped_column(String(200))
     contact_name: Mapped[str | None] = mapped_column(String(120))
     phone: Mapped[str | None] = mapped_column(String(20))
@@ -1322,6 +1324,8 @@ class AgentLead(Base):
     learners_estimate: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(10), default="prospect")  # prospect|demo|pilot|signed|lost
     notes: Mapped[str | None] = mapped_column(Text)
+    message: Mapped[str | None] = mapped_column(Text)  # what the person wrote on the website form
+    source: Mapped[str | None] = mapped_column(String(80))  # where they first came from: agent:CODE, utm:…, site:slug
     tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1,4 +1,5 @@
-import { FormEvent, InputHTMLAttributes, ReactNode, useState } from "react";
+import { FormEvent, InputHTMLAttributes, ReactNode, useEffect, useState } from "react";
+import { savedAgent, savedSource } from "../attribution";
 import { api, ApiError, Json } from "../api";
 import { useAuth } from "../auth";
 import { Alert, Field } from "../components/ui";
@@ -97,25 +98,66 @@ export default function Login() {
 
   return (
     <div className="signin">
-      <div className="signin-photo">
-        <picture>
-          <source media="(max-width: 900px)" srcSet="/landing/class-writing-960.jpg" />
-          <img src="/landing/class-writing-1920.jpg" alt="Pupils writing in a Kenyan classroom" />
-        </picture>
+      <header className="signin-top">
         <a href="/" className="signin-brand"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</a>
-      </div>
-      <main className="signin-panel">
         <a href="/" className="signin-home">‹ Home</a>
-        <div className="signin-box">
+      </header>
+      <div className="signin-stage">
+        <main className="signin-card">
           {bye && <Alert tone="info">Your session has ended. Sign in again to continue.</Alert>}
           {body}
-        </div>
-        <footer className="signin-foot">
-          <span>Need help? Call or WhatsApp Avinaya on <a href="tel:+254797033513">{HELP}</a></span>
-          <span><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/platform">Partner portal</a></span>
-        </footer>
-      </main>
+        </main>
+        <SchoolDay />
+      </div>
+      <footer className="signin-foot">
+        <span>Need help? Call or WhatsApp Avinaya on <a href="tel:+254797033513">{HELP}</a></span>
+        <span><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/platform">Partner portal</a></span>
+      </footer>
     </div>
+  );
+}
+
+/** A day at a school on ElimuBora, told in the moments the system handles. An example, not live data. */
+type Moment = { at: string; icon: keyof typeof ICONS; title: string; detail: string };
+const DAY: Moment[] = [
+  { at: "06:30", icon: "bus", title: "Amani picked up at Market stage", detail: "Route 2 · parent sees the bus on the map" },
+  { at: "07:42", icon: "finger", title: "Neema arrived at school", detail: "Fingerprint at the gate · parent told" },
+  { at: "08:00", icon: "book", title: "Grade 6 Maths: fractions", detail: "Lesson plan ready · register marked" },
+  { at: "10:15", icon: "phone", title: "KES 12,500 by M-Pesa", detail: "Matched to Brian, Grade 4 · receipt sent" },
+  { at: "13:05", icon: "cross", title: "Akinyi resting in the sick bay", detail: "Seen by the nurse · parent told" },
+  { at: "15:30", icon: "chart", title: "Grade 8 Science marks in", detail: "Report cards update themselves" },
+  { at: "16:20", icon: "bus", title: "Amani dropped at Market stage", detail: "Home safe · parent told" },
+];
+const ICONS = {
+  bus: "M5 16V6a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v10M5 11h14M5 16h14v2H5zM8 18v2M16 18v2M8 14h.01M16 14h.01",
+  finger: "M5 14v-3a7 7 0 0 1 12.5-4.3M19 11v2M8 18.5c.6-1.4 1-3 1-4.5v-3a3 3 0 0 1 6 0v2.5M12 11v3c0 2.6-.6 5-1.8 7M15 16.5c-.2 1.3-.6 2.6-1.2 3.8",
+  book: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5zM4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5M8 7h8M8 10.5h6",
+  phone: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2M9 8l2 2 4-4",
+  cross: "M9 3h6v6h6v6h-6v6H9v-6H3V9h6z",
+  chart: "M4 20V10M10 20V4M16 20v-7M21 20H3",
+};
+
+function SchoolDay() {
+  const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const [now, setNow] = useState(still ? DAY.length - 1 : 0);
+  useEffect(() => {
+    if (still) return;
+    const t = setInterval(() => setNow((i) => (i + 1) % DAY.length), 2600);
+    return () => clearInterval(t);
+  }, [still]);
+  return (
+    <section className="day" aria-label="A school day on ElimuBora (an example)">
+      <p className="day-head">A school day on ElimuBora</p>
+      <ol className="day-list">
+        {DAY.map((m, i) => (
+          <li key={i} className={`moment ${i === now ? "now" : i < now ? "done" : "later"}`} aria-current={i === now ? "true" : undefined}>
+            <time>{m.at}</time>
+            <span className="moment-icon" aria-hidden><svg viewBox="0 0 24 24"><path d={ICONS[m.icon]} /></svg></span>
+            <span className="moment-text"><strong>{m.title}</strong><span>{m.detail}</span></span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
@@ -191,12 +233,12 @@ function StaffLogin({ wrap, finish, busy, forgot }: P & { forgot: () => void }) 
 }
 
 function Signup({ wrap, finish, busy }: P) {
-  const [f, setF] = useState({ school_name: "", kind: "private", full_name: "", phone: "", email: "", password: "", county: "", agent_code: new URLSearchParams(location.search).get("agent") || "" });
+  const [f, setF] = useState({ school_name: "", kind: "private", full_name: "", phone: "", email: "", password: "", county: "", agent_code: new URLSearchParams(location.search).get("agent") || savedAgent() });
   const [levels, setLevels] = useState<string[]>(["pre_primary", "primary", "junior"]);
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const toggle = (l: string) => setLevels(levels.includes(l) ? levels.filter((x) => x !== l) : [...levels, l]);
   return (
-    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/signup", { body: { ...f, email: f.email || null, agent_code: f.agent_code || null, levels } })))}>
+    <form className="form" onSubmit={wrap(async () => finish(await api("/auth/signup", { body: { ...f, email: f.email || null, agent_code: f.agent_code || null, levels, source: savedSource() } })))}>
       <h2>Create a school account</h2>
       <p className="muted" style={{ margin: "-6px 0 0" }}>Free to start, with no setup fee. You become the school's director on ElimuBora.</p>
       <Field label="School name"><input autoComplete="organization" value={f.school_name} onChange={set("school_name")} required /></Field>

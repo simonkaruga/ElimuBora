@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { api, ApiError } from "../api";
+import { savedAgent, savedSource } from "../attribution";
 import { Columns, Point } from "../components/Charts";
+import { Field } from "../components/ui";
 import { kes, kesShort } from "../format";
 
 /** The public page. The hero photos are Unsplash-licensed and served from /landing; swap them for the school's own (with consent) any time. */
@@ -133,6 +136,7 @@ const PHONE = "+254797033513";
 const PHONE_SHOWN = "0797 033 513";
 const WA = (msg: string) => `https://wa.me/${PHONE.replace("+", "")}?text=${encodeURIComponent(msg)}`;
 const DEMO_MSG = "Hello Avinaya, I would like a demo of ElimuBora for our school.\nSchool name: \nNumber of learners: \nCounty: ";
+const AGENT_MSG = "Hello Avinaya, I would like to become an ElimuBora agent.\nMy name: \nCounty: ";
 
 const FAQ: [string, string][] = [
   ["Who owns the school's data?", "The school does. Each school's records are kept apart inside the database itself, not only by the app, and a school administrator can download everything as one file at any time, whether or not the school stays with us."],
@@ -198,7 +202,97 @@ function Pricing() {
   );
 }
 
+type Mode = "school" | "agent";
+
+/** The demo form: it lands in Avinaya's leads inbox (or the agent's, when the visitor came by an agent's link),
+ * and someone calls back. WhatsApp and the phone stay right beside it for those who would rather talk now. */
+function Demo({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
+  const blank = { school_name: "", contact_name: "", phone: "", county: "", learners_estimate: "", message: "", website: "" };
+  const [f, setF] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [sent, setSent] = useState<{ name: string; phone: string } | null>(null);
+  const set = (k: keyof typeof blank) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    try {
+      await api("/public/demo-requests", { body: { ...f, kind: mode, county: f.county || null, message: f.message || null,
+        learners_estimate: f.learners_estimate ? Number(f.learners_estimate) : null, agent_code: savedAgent() || null, source: savedSource() } });
+      setSent({ name: f.contact_name.trim().split(/\s+/)[0], phone: f.phone });
+      setF(blank);
+    } catch (x) {
+      setErr(x instanceof ApiError ? x.message : "That did not go through. Check your connection and send it again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const school = mode === "school";
+  return (
+    <section className="lp-section lp-demo" id="demo">
+      <div className="lp-wrap lp-demo-in">
+        <div>
+          <h2>{school ? "See it with your own school's numbers" : "Sell ElimuBora in your county"}</h2>
+          {school ? <>
+            <p className="lp-lead">Tell us where to reach you. A person from {COMPANY} calls you back, usually the same working day.</p>
+            <ol className="lp-next">
+              <li><p><strong>We call you</strong> We ask how the school collects fees and keeps records today.</p></li>
+              <li><p><strong>A 30-minute demo</strong> On your phone or at the school, set up with your own grades and fee structure.</p></li>
+              <li><p><strong>We move your data</strong> Learner lists and opening balances, from Excel or your old system.</p></li>
+            </ol>
+          </> : <>
+            <p className="lp-lead">Teachers, bursars and education suppliers already know the schools near them. Bring a school to ElimuBora and earn a share of what it pays in its first year, paid to your M-Pesa.</p>
+            <ol className="lp-next">
+              <li><p><strong>We call you</strong> We explain how it works and what you earn.</p></li>
+              <li><p><strong>Your own link and code</strong> Every school that asks for a demo or signs up through it is yours.</p></li>
+              <li><p><strong>Follow your schools and earnings</strong> In the partner portal, with commission paid to your M-Pesa.</p></li>
+            </ol>
+          </>}
+          <p className="lp-fine">Would rather talk now? <a href={WA(school ? DEMO_MSG : AGENT_MSG)} target="_blank" rel="noopener noreferrer">WhatsApp us</a> or call <a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a>.</p>
+        </div>
+        <div className="lp-form">
+          <div className="seg lp-form-mode" role="group" aria-label="I am asking for">
+            <button type="button" className={school ? "on" : ""} aria-pressed={school} onClick={() => { setMode("school"); setSent(null); }}>Demo for my school</button>
+            <button type="button" className={!school ? "on" : ""} aria-pressed={!school} onClick={() => { setMode("agent"); setSent(null); }}>Become an agent</button>
+          </div>
+          {sent ? (
+            <div className="lp-sent" role="status">
+              <h3>Thank you{sent.name ? `, ${sent.name}` : ""}.</h3>
+              <p>We will call you on <strong>{sent.phone}</strong>{school ? " to set up your demo" : ""}. Keep your phone near you; the call comes from {PHONE_SHOWN}.</p>
+              <button type="button" className="btn ghost" onClick={() => setSent(null)}>Send another</button>
+            </div>
+          ) : (
+            <form className="form" onSubmit={send}>
+              {school && <Field label="School name"><input required minLength={3} value={f.school_name} onChange={set("school_name")} autoComplete="organization" /></Field>}
+              <div className="form cols">
+                <Field label="Your name"><input required minLength={2} value={f.contact_name} onChange={set("contact_name")} autoComplete="name" /></Field>
+                <Field label="Phone"><input required inputMode="tel" placeholder="07…" value={f.phone} onChange={set("phone")} autoComplete="tel" /></Field>
+                <Field label="County"><input value={f.county} onChange={set("county")} /></Field>
+                {school && <Field label="Learners (about)"><input inputMode="numeric" pattern="[0-9]*" value={f.learners_estimate} onChange={set("learners_estimate")} /></Field>}
+              </div>
+              <Field label={school ? "Anything we should know (optional)" : "Which schools do you know? (optional)"}>
+                <textarea rows={3} maxLength={1000} value={f.message} onChange={set("message")} placeholder={school ? "For example: we use Excel and a paybill" : "For example: I am a teacher in Nakuru and know six private schools"} />
+              </Field>
+              <label className="lp-trap" aria-hidden="true">Leave this empty<input tabIndex={-1} autoComplete="off" value={f.website} onChange={set("website")} /></label>
+              {err && <p className="lp-err" role="alert">{err}</p>}
+              <button className="btn primary lg" disabled={busy}>{busy ? "Sending…" : school ? "Ask for a demo" : "Ask to become an agent"}</button>
+              <p className="lp-fine">We use these details only to call you back. <Link to="/privacy">Privacy</Link></p>
+            </form>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function Landing() {
+  const [mode, setMode] = useState<Mode>("school");
+  const toDemo = (m: Mode) => (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    setMode(m);
+    document.getElementById("demo")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
   const days: Point[] = [42, 50, 76, 53, 53, 28, 55, 25, 20, 43, 95, 75, 48, 65, 50, 48, 38, 83, 73, 30].map((v, i) => {
     const d = new Date(2027, 0, 6 + i);
     return { key: String(i), label: d.toLocaleDateString("en-KE", { day: "numeric", month: "short" }), value: v * 100000, tip: d.toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long" }) };
@@ -209,7 +303,7 @@ export default function Landing() {
         <div className="lp-wrap lp-nav-in">
           <Link to="/" className="lp-logo"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</Link>
           <nav className="lp-links"><a href="#who">What it does</a><a href="#kenya">For Kenyan schools</a><a href="#pricing">Pricing</a><a href="#questions">Questions</a></nav>
-          <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><a href={WA(DEMO_MSG)} target="_blank" rel="noopener noreferrer" className="btn ghost lp-nav-demo">Book a demo</a><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
+          <div className="lp-nav-cta"><Link to="/login" className="btn ghost">Sign in</Link><a href="#demo" onClick={toDemo("school")} className="btn ghost lp-nav-demo">Book a demo</a><Link to="/login?mode=signup" className="btn primary">Start free</Link></div>
         </div>
       </header>
 
@@ -219,7 +313,7 @@ export default function Landing() {
           <div className="lp-hero-text">
             <h1>Every M-Pesa payment on the right learner's statement.</h1>
             <p>ElimuBora runs a Kenyan school: fees, the books, payroll, CBE assessment, report cards, the bus and the gate. Parents pay on their phone; the bursar stops typing receipts.</p>
-            <div className="lp-cta"><Link to="/login?mode=signup" className="btn primary lg">Start a free 30 days</Link><a href={WA(DEMO_MSG)} target="_blank" rel="noopener noreferrer" className="btn lg lp-ghost">Book a demo on WhatsApp</a></div>
+            <div className="lp-cta"><Link to="/login?mode=signup" className="btn primary lg">Start a free 30 days</Link><a href="#demo" onClick={toDemo("school")} className="btn lg lp-ghost">Book a demo</a></div>
             <p className="lp-fine">Parents sign in with their phone number. No passwords, no app store.</p>
           </div>
           <PayPhone />
@@ -280,6 +374,8 @@ export default function Landing() {
 
       <Pricing />
 
+      <Demo mode={mode} setMode={setMode} />
+
       <section className="lp-section" id="questions">
         <div className="lp-wrap lp-faq-in">
           <div>
@@ -310,7 +406,7 @@ export default function Landing() {
             <strong>ElimuBora</strong> is built and run by {LEGAL_NAME}, Kenya.
             <div className="lp-foot-contact"><a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a><a href={WA("Hello Avinaya, I have a question about ElimuBora.")} target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
           </div>
-          <span><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
+          <span><a href="#demo" onClick={toDemo("agent")}>Become an agent</a><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
         </div>
       </footer>
     </div>
