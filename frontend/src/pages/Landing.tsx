@@ -128,6 +128,7 @@ function PaybillFeed() {
 
 /** Avinaya builds and runs ElimuBora. One number for sales, demos and support. */
 const COMPANY = "Avinaya";
+const LEGAL_NAME = "Avinaya Solutions Ltd";
 const PHONE = "+254797033513";
 const PHONE_SHOWN = "0797 033 513";
 const WA = (msg: string) => `https://wa.me/${PHONE.replace("+", "")}?text=${encodeURIComponent(msg)}`;
@@ -306,10 +307,10 @@ export default function Landing() {
       <footer className="lp-foot">
         <div className="lp-wrap lp-foot-in">
           <div>
-            <strong>ElimuBora</strong> is built and run by {COMPANY}, Kenya.
+            <strong>ElimuBora</strong> is built and run by {LEGAL_NAME}, Kenya.
             <div className="lp-foot-contact"><a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a><a href={WA("Hello Avinaya, I have a question about ElimuBora.")} target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
           </div>
-          <span><Link to="/login">Sign in</Link><a href="/platform">Partner portal</a></span>
+          <span><Link to="/login">Sign in</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><a href="/platform">Partner portal</a></span>
         </div>
       </footer>
     </div>

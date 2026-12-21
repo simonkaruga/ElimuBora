@@ -100,7 +100,7 @@ function ChildView({ child, paybill, onBack, onPay }: { child: Json; paybill?: s
           ))}</tbody></table>
         </Card>
       ) : <Empty>Loading…</Empty>)}
-      {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" />) : <Empty>Loading…</Empty>)}
+      {tab === "results" && (cards ? cards.length === 0 ? <Card><Empty>No report cards published yet.</Empty></Card> : cards.map((c) => <ReportCardView key={c.id} rc={c} school="" logo={me?.school?.logo} />) : <Empty>Loading…</Empty>)}
       {tab === "attendance" && (att ? (
         <Card pad={false}>{att.length === 0 ? <Empty>No attendance yet.</Empty> : <table><tbody>{att.map((a) => <tr key={a.day}><td>{date(a.day)}</td><td><Status s={a.status} /></td></tr>)}</tbody></table>}</Card>
       ) : <Empty>Loading…</Empty>)}
@@ -126,7 +126,7 @@ function Bus({ bus }: { bus: Json }) {
     : [t.boarded_at && `Got on ${clock(t.boarded_at)}`, t.dropped_at && `${t.direction === "morning" ? "at school" : "got off"} ${clock(t.dropped_at)}`].filter(Boolean).join(", ");
   return (
     <>
-    {bus.live && <Alert tone="info">The bus ({bus.live.direction === "morning" ? "to school" : "home"}) was last seen at {new Date(bus.live.seen_at).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}. <a href={bus.live.map_url} target="_blank" rel="noreferrer noopener">Open the map</a></Alert>}
+    {bus.live && <BusNow live={bus.live} />}
     <Card pad={false} title={bus.route ? `${bus.route.name}${bus.route.vehicle ? ` · ${bus.route.vehicle}` : ""}` : "School bus"}>
       {bus.route?.stop && <div className="muted small" style={{ padding: "10px 20px", borderBottom: "1px solid var(--line-2)" }}>Stop: {bus.route.stop}{bus.route.pickup_time ? `, picked up at ${bus.route.pickup_time}` : ""}</div>}
       {bus.trips.length === 0 ? <Empty>No trips recorded in the last two weeks.</Empty> : <table><tbody>{bus.trips.map((t: Json) => (
@@ -145,5 +145,27 @@ function Notices() {
     <Card title="Notices" pad={false}>
       {n.map((x) => <div key={x.id} style={{ padding: "12px 20px", borderBottom: "1px solid var(--line-2)" }}><strong>{x.title}</strong> <span className="muted small">{dateTime(x.created_at)}</span><div>{x.body}</div></div>)}
     </Card>
+  );
+}
+
+
+/** Where the bus is: the stop it is nearest, how far from the child's stop, and the route's stops in order. */
+function BusNow({ live }: { live: Json }) {
+  const seen = new Date(live.seen_at).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" });
+  const n = live.near;
+  return (
+    <div className="card card-pad stack tight bus-now">
+      <div className="spread">
+        <strong>The bus {live.direction === "morning" ? "to school" : "home"}</strong>
+        <span className="muted small">seen at {seen}</span>
+      </div>
+      {n ? <>
+        <div>Near <strong>{n.stop}</strong>{n.km_to_yours != null && (n.km_to_yours < 0.3 ? ", at your stop" : `, ${n.stops_away ? `${n.stops_away} stop${n.stops_away > 1 ? "s" : ""} and ` : ""}about ${n.km_to_yours} km from your stop`)}.</div>
+        <ol className="bus-stops" aria-label="The route's stops">
+          {n.stops.map((s: Json, i: number) => <li key={i} className={`${s.here ? "here" : ""} ${s.yours ? "yours" : ""}`}><span className="dot" aria-hidden="true" />{s.name}{s.here && <span className="tag">bus</span>}{s.yours && <span className="tag mine">your stop</span>}</li>)}
+        </ol>
+      </> : <div className="muted small">The school has not saved where the stops are yet.</div>}
+      <a className="small" href={live.map_url} target="_blank" rel="noreferrer noopener">Open the map</a>
+    </div>
   );
 }

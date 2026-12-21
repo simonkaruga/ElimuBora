@@ -2,11 +2,12 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import selectinload
 from sqlalchemy import func, select
 
 from ..deps import STAFF, Ctx, require
 from ..models import AttendanceRecord, Learner, Stream
-from ..services import messaging
+from ..services import messaging, push
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -64,6 +65,10 @@ def save_register(body: RegisterIn, ctx: Ctx = Depends(require(*STAFF))):
         if m.status == "absent" and was != "absent":
             newly_absent.append(learners[m.learner_id])
     sms = 0
+    if body.day == date.today() and not body.notify_absent:  # no SMS asked for: app users still hear
+        for l in newly_absent:
+            push.to_guardians(ctx.db, [l.id], ctx.tenant.name, f"{l.first_name} was marked absent today "
+                              f"({body.day:%d %b}).", "absence", {"learner_id": l.id})
     if body.notify_absent and body.day == date.today():
         template = (ctx.tenant.settings or {}).get("absence_template") or \
             "{school}: {learner} was marked absent today ({date})."
@@ -81,7 +86,8 @@ def save_register(body: RegisterIn, ctx: Ctx = Depends(require(*STAFF))):
 def summary(day: date | None = None, ctx: Ctx = Depends(require(*STAFF))):
     """Per-stream completion and rates for a day: which classes have not marked the register yet."""
     day = day or date.today()
-    streams = ctx.db.scalars(select(Stream).where(Stream.tenant_id == ctx.tenant_id)).all()
+    streams = ctx.db.scalars(select(Stream).where(Stream.tenant_id == ctx.tenant_id)
+                             .options(selectinload(Stream.grade))).all()  # one query for all their grades
     counts = dict(ctx.db.execute(select(Learner.stream_id, func.count()).where(
         Learner.tenant_id == ctx.tenant_id, Learner.status == "active").group_by(Learner.stream_id)).all())
     stats = {}

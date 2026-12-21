@@ -217,3 +217,23 @@ def test_only_avinaya_admins_reach_the_panel(client, school):
     mid = av.get(f"/api/platform/schools/{sid}")["staff"][0]["membership_id"]
     av.post(f"/api/platform/schools/{sid}/staff/{mid}/reset-password", expect=403)
     av.get("/api/platform/schools/999999999", expect=404)
+
+
+def test_go_live_test_commands_explain_what_is_missing(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "mpesa_env", "simulate")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert manage.test_mpesa(None) == 1
+        monkeypatch.setattr(s, "sms_provider", "console")
+        assert manage.test_sms("0700000001") == 1
+    assert "sandbox or production" in out.getvalue() and "ELIMU_AT_API_KEY" in out.getvalue()
+
+
+def test_health_reports_wal_archiving(client):
+    from app.services import system
+    with SessionLocal() as db:
+        a = system.archiving(db)
+    assert a["state"] in ("off", "ok")  # the test database does not archive; a server set up by compose does
+    r = client.get("/api/health/all").json()
+    assert r["archiving"] == a["state"]

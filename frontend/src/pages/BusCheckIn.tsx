@@ -113,6 +113,7 @@ function Trip({ id, way, day, onBack }: { id: number; way: Way; day: string; onB
         <div className="stack">
           <div className="muted small">{t.vehicle || "No vehicle"}{t.driver ? ` · ${t.driver}` : ""}{t.capacity ? ` · ${t.capacity} seats` : ""}</div>
           {!t.finished_at && day === today() && <ShareLocation route={id} way={way} />}
+          {!t.finished_at && day === today() && <StopPlaces route={id} />}
           {(offline || waiting) && <Alert tone="warn">No connection. Checks are kept on this phone and sent when it returns. Messages to parents go out then, if it is within the hour.</Alert>}
           {t.learners.length === 0 && <Empty>No one rides this trip.</Empty>}
           {groups.map(([name, ls]) => (
@@ -170,6 +171,30 @@ function ShareLocation({ route, way }: { route: number; way: Way }) {
     <div className="row wrap" style={{ gap: 8 }}>
       <label className="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> Share the bus's location with parents while this screen is open</label>
       {state && <span className="muted small">{state}</span>}
+    </div>
+  );
+}
+
+/** Standing at a stop: save where it is, once, so parents can see how near the bus is to their stop. */
+function StopPlaces({ route }: { route: number }) {
+  const { data, reload } = useApi<Json[]>("/ops/routes");
+  const [stop, setStop] = useState("");
+  const { busy, run } = useAction();
+  const r = data?.find((x) => x.id === route);
+  if (!r || r.stops.length === 0) return null;
+  const missing = r.stops.filter((s: Json) => s.lat == null).length;
+  const here = () => run(() => new Promise<void>((ok, fail) => navigator.geolocation.getCurrentPosition(
+    (p) => api(`/ops/routes/${route}/stops/${stop}/location`, { method: "PUT", body: { lat: p.coords.latitude, lng: p.coords.longitude } }).then(() => { reload(); ok(); }, fail),
+    () => fail(new Error("The phone did not give its location. Allow location for this site and try again.")),
+    { enableHighAccuracy: true, timeout: 30_000 })), "Stop saved");
+  return (
+    <div className="row wrap" style={{ gap: 8 }}>
+      <span className="muted small">{missing ? `${missing} of ${r.stops.length} stops have no place yet. At a stop:` : "Every stop has its place. To correct one, at the stop:"}</span>
+      <select value={stop} onChange={(e) => setStop(e.target.value)} style={{ width: "auto" }} aria-label="Stop">
+        <option value="">Choose the stop…</option>
+        {r.stops.map((s: Json) => <option key={s.id} value={s.id}>{s.name}{s.lat == null ? "" : " ✓"}</option>)}
+      </select>
+      <button className="btn sm" disabled={busy || !stop || !("geolocation" in navigator)} onClick={here}>We are at this stop now</button>
     </div>
   );
 }

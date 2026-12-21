@@ -71,6 +71,8 @@ RULES = [(re.compile(p), f) for p, f in [
     (r"^/api/insights/", "insights"),
     (r"^/api/lms/", "learning"),
     (r"^/api/timetable(/|$)", "timetable"),
+    (r"^/api/gate/", "operations"),
+    (r"^/iclock/", "operations"),
     (r"^/api/assistant/", "assistant"),
     (r"^/api/accounting/", "accounting"),
     (r"^/api/hr/", "hr"),

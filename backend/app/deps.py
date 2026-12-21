@@ -16,6 +16,10 @@ ADMIN = ("director", "principal")
 FINANCE = ("director", "principal", "bursar")
 ACADEMIC = ("director", "principal", "deputy", "teacher")
 STAFF = ("director", "principal", "deputy", "bursar", "teacher", "staff")
+# A child's marks, report cards and quiz results: the people who teach and lead. Not the gate, kitchen or drivers.
+RESULTS = ("director", "principal", "deputy", "teacher")
+# Searching learners by scores and balances, and early warnings: RESULTS plus the bursar (who owes what).
+INSIGHT = (*RESULTS, "bursar")
 MFA_ROLES = ("director", "principal", "bursar")  # who a school can require two-step sign-in for
 
 
@@ -185,6 +189,44 @@ def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depen
     set_tenant(db, tenant.id)  # row-level security: from here on this session sees only this school
     standing = billing.enforce(db, tenant, membership.role, request.method, request.url.path)  # 402 if not in plan
     return Ctx(db=db, user=user, membership=membership, tenant=tenant, amr=amr, billing=standing)
+
+
+DUTIES = {
+    "nurse": "School nurse: the sick bay and learners' health records",
+    "office": "School office: the learner register and the KEMIS export",
+}
+
+
+def has_duty(ctx: "Ctx", duty: str) -> bool:
+    """A general staff login holding this duty. Leaders and teachers are checked by role, not by duty."""
+    m = ctx.membership
+    return ctx.role == "staff" and m is not None and duty in (getattr(m, "duties", None) or [])
+
+
+HEALTH_READERS = ("director", "principal", "deputy", "teacher")  # teachers: allergies on a trip, a seizure in class
+
+
+def sees_health(ctx: "Ctx") -> bool:
+    """Learners' medical notes: leaders, teachers and the nurse. Not the bursar, the gate, the kitchen or drivers."""
+    return ctx.role in HEALTH_READERS or has_duty(ctx, "nurse")
+
+
+def private(ctx: "Ctx", d: dict) -> dict:
+    """Hide health details from roles that do not need them."""
+    if "medical_notes" in d and not sees_health(ctx):
+        d["medical_notes"] = None
+        d["medical_hidden"] = True
+    return d
+
+
+def require_duty(roles: tuple[str, ...], duty: str):
+    """These roles, or a staff login the head gave this duty (privacy: not every staff login sees everything)."""
+    def checker(ctx: Ctx = Depends(get_ctx)) -> Ctx:
+        if ctx.role not in roles and not has_duty(ctx, duty):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"Needs role: {', '.join(roles)}, or the {duty} duty")
+        return ctx
+
+    return checker
 
 
 def require(*roles: str):

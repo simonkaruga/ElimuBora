@@ -15,6 +15,7 @@ from ..models import (AssessmentResult, Assignment, AttendanceRecord, BankQuesti
                       Guardian, Invoice, InvoiceLine, Learner, LearnerGuardian, LessonBlock, LessonBlockClass,
                       LessonBlockOption, LessonCover, LmsFile, Mark, Payment, PaymentAllocation, Room, Stream, Subject,
                       Submission, TeacherAbsence, TeachingLoad, TimetableLesson, WalletTxn)
+from ..services import files
 from ..util import audit
 
 router = APIRouter(prefix="/api/export", tags=["export"])
@@ -36,7 +37,7 @@ def export_all(ctx: Ctx = Depends(require(*ADMIN))):
     buf = tempfile.SpooledTemporaryFile(max_size=20 * 1024 * 1024)  # on disk when big: homework files add up
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, model in TABLES:
-            cols = [c.name for c in model.__table__.columns if c.name not in ("raw_payload", "data")]
+            cols = [c.name for c in model.__table__.columns if c.name not in ("raw_payload", "data", "storage_key")]
             out = io.StringIO()
             w = csv.writer(out)
             w.writerow(cols)
@@ -46,7 +47,9 @@ def export_all(ctx: Ctx = Depends(require(*ADMIN))):
             z.writestr(f"{name}.csv", out.getvalue())
         for fid, name in ctx.db.execute(select(LmsFile.id, LmsFile.filename)
                                         .where(LmsFile.tenant_id == ctx.tenant_id).order_by(LmsFile.id)).all():
-            data = ctx.db.scalar(select(LmsFile.data).where(LmsFile.id == fid))  # one at a time
+            row = ctx.db.get(LmsFile, fid)
+            data = files.contents(row)  # one at a time, let go of before the next
+            ctx.db.expunge(row)
             z.writestr(f"homework_files/{fid}-{re.sub(r'[^A-Za-z0-9._ -]', '_', name)}", data, zipfile.ZIP_STORED)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "data.exported", "tenant", ctx.tenant_id)
     ctx.db.commit()

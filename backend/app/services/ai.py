@@ -240,6 +240,54 @@ def draft_questions(db: Session, tenant: Tenant, subject: str, grade: str | None
     return out.questions[:count] if out else None
 
 
+# ------------------------------------------------------------------------------------------- lesson plans
+
+class LessonStep(BaseModel):
+    minutes: int
+    teacher: str  # what the teacher does
+    learners: str  # what the learners do
+
+
+class DraftLessonPlan(BaseModel):
+    title: str
+    outcomes: list[str]  # "By the end of the lesson, the learner should be able to:"
+    key_inquiry_question: str
+    core_competencies: list[str]
+    values: list[str]
+    pertinent_issues: list[str] = []
+    resources: list[str]
+    introduction: LessonStep
+    development: list[LessonStep]
+    conclusion: LessonStep
+    assessment: list[str]
+    extended_activity: str | None = None
+
+
+LESSON_SYSTEM = """You draft lesson plans for teachers in Kenyan schools following the Competency Based Curriculum
+(CBC/CBE) and the KICD lesson plan format. The teacher reads and edits the plan before using it.
+Plan one lesson of the length given, for the grade, learning area, strand and sub-strand given.
+- outcomes: two to four specific learning outcomes, each starting with a verb (identify, describe, demonstrate...).
+- key_inquiry_question: one open question that drives the lesson.
+- core_competencies from: communication and collaboration, critical thinking and problem solving, imagination
+  and creativity, citizenship, digital literacy, learning to learn, self-efficacy.
+- values from: love, responsibility, respect, unity, peace, patriotism, social justice, integrity.
+- resources: things a Kenyan public school is likely to have (the approved textbook, charts, local materials,
+  realia); suggest a digital device only as optional.
+- introduction, development (two to four steps) and conclusion: say what the teacher does and what the learners
+  do, learner-centred (group work, discussion, hands-on activity). Their minutes add up to the lesson length.
+- assessment: how the teacher will check each outcome (oral questions, observation, written exercise, project).
+Use Kenyan names, places, money (KES) and everyday examples. Write simply. Do not invent textbook page numbers."""
+
+
+def draft_lesson_plan(db: Session, tenant: Tenant, subject: str, grade: str, strand: str, sub_strand: str | None,
+                      minutes: int, notes: str | None, language: str) -> DraftLessonPlan | None:
+    prompt = (f"Learning area: {subject}\nGrade: {grade}\nStrand: {strand}\nSub-strand: {sub_strand or 'not given'}\n"
+              f"Lesson length: {minutes} minutes\nWrite in {language}.")
+    if notes:
+        prompt += f"\nThe teacher adds: {notes[:600]}"
+    return ask(db, tenant, "lesson_plan", LESSON_SYSTEM, prompt, DraftLessonPlan, effort="medium", max_tokens=8000)
+
+
 # --------------------------------------------------------------------------------------- parent assistant
 
 class Intent(BaseModel):

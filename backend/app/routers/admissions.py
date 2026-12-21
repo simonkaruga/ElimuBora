@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import ADMIN, STAFF, Ctx, require
+from ..deps import ADMIN, STAFF, Ctx, private, require
 from ..models import Application, Grade, Learner, Tenant
 from ..services import billing, messaging, throttle
 from ..util import audit, next_number, normalize_phone, now
@@ -201,7 +201,7 @@ def list_applications(status: str | None = None, grade_id: int | None = None, ye
     rows = ctx.db.scalars(q.order_by(Application.id.desc()).limit(500)).all()
     counts = dict(ctx.db.execute(select(Application.status, func.count()).where(
         Application.tenant_id == ctx.tenant_id).group_by(Application.status)).all())
-    return {"applications": [app_out(ctx.db, a) for a in rows], "counts": counts}
+    return {"applications": [private(ctx, app_out(ctx.db, a)) for a in rows], "counts": counts}
 
 
 @router.post("")
@@ -211,7 +211,7 @@ def office_application(body: ApplyIn, ctx: Ctx = Depends(require(*ADMIN, "deputy
     a = _new(ctx.db, ctx.tenant, body, phone, _intake(_settings(ctx.tenant)), "office")
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "application.created", "application", a.id, ref=a.ref)
     ctx.db.commit()
-    return app_out(ctx.db, a)
+    return private(ctx, app_out(ctx.db, a))
 
 
 class DecideIn(BaseModel):
@@ -253,7 +253,7 @@ def decide(app_id: int, body: DecideIn, ctx: Ctx = Depends(require(*ADMIN, "depu
         sms = 1 if messaging.send(ctx.db, ctx.tenant_id, a.guardian_phone, text, kind="admissions") else 0
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "application.decided", "application", a.id, status=a.status)
     ctx.db.commit()
-    return {**app_out(ctx.db, a), "sms": sms}
+    return {**private(ctx, app_out(ctx.db, a)), "sms": sms}
 
 
 class AdmitIn(BaseModel):
@@ -298,5 +298,5 @@ def admit(app_id: int, body: AdmitIn, ctx: Ctx = Depends(require(*ADMIN, "deputy
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.admitted", "learner", l.id, admission_no=adm,
           application=a.ref)
     ctx.db.commit()
-    return {**app_out(ctx.db, a), "admission_no": adm}
+    return {**private(ctx, app_out(ctx.db, a)), "admission_no": adm}
 

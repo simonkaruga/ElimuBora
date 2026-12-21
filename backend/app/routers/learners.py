@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
+from ..deps import ADMIN, FINANCE, STAFF, Ctx, private, require, sees_health
 from ..models import (Discount, EtimsInvoice, Grade, Guardian, Invoice, Learner, LearnerGuardian, LearnerOptionalItem,
                       LearnerPhoto, Payment, Stream, Term, VoteHead)
 from ..services import balances, files, importer
@@ -48,7 +48,9 @@ def list_learners(q: str | None = None, grade_id: int | None = None, stream_id: 
     total = ctx.db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = ctx.db.scalars(stmt.order_by(Learner.admission_no).limit(min(limit, 500)).offset(offset)).all()
     bals = balances.balances_for(ctx.db, ctx.tenant_id, [l.id for l in rows]) if with_balance else {}
-    return {"total": total, "items": [learner_out(l, bals.get(l.id, 0) if with_balance else None) for l in rows]}
+    photos = set(ctx.db.scalars(select(LearnerPhoto.learner_id).where(LearnerPhoto.learner_id.in_([l.id for l in rows]))))
+    return {"total": total, "items": [private(ctx, {**learner_out(l, bals.get(l.id, 0) if with_balance else None),
+                                                    "has_photo": l.id in photos}) for l in rows]}
 
 
 class GuardianIn(BaseModel):
@@ -131,7 +133,7 @@ def create_learner(body: LearnerIn, ctx: Ctx = Depends(require(*ADMIN, "bursar",
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.admitted", "learner", learner.id,
           admission_no=learner.admission_no)
     ctx.db.commit()
-    return learner_out(learner, 0)
+    return private(ctx, learner_out(learner, 0))
 
 
 @router.get("/id-cards")
@@ -159,7 +161,7 @@ def id_cards(grade_id: int | None = None, stream_id: int | None = None, ctx: Ctx
 def get_learner(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     l = ctx.get(Learner, learner_id)
     pos = balances.position(ctx.db, l.id)
-    out = learner_out(l, pos.balance)
+    out = private(ctx, learner_out(l, pos.balance))
     out["guardians"] = [{"id": lg.guardian.id, "full_name": lg.guardian.full_name, "phone": lg.guardian.phone,
                          "alt_phone": lg.guardian.alt_phone, "email": lg.guardian.email,
                          "relationship": lg.guardian.relationship_to_learner, "is_primary": lg.is_primary,
@@ -182,7 +184,8 @@ def get_learner(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
 def update_learner(learner_id: int, body: LearnerIn, ctx: Ctx = Depends(require(*ADMIN, "bursar", "deputy", "staff"))):
     l = ctx.get(Learner, learner_id)
     _validate_placement(ctx, body.grade_id, body.stream_id)
-    data = body.model_dump(exclude={"guardians"})
+    # someone who cannot see the medical notes cannot overwrite them by saving the form either
+    data = body.model_dump(exclude={"guardians"} if sees_health(ctx) else {"guardians", "medical_notes"})
     data["upi"] = (data["upi"] or "").strip().upper() or None
     changes = {k: v for k, v in data.items() if getattr(l, k) != v}
     for k, v in data.items():
@@ -195,7 +198,7 @@ def update_learner(learner_id: int, body: LearnerIn, ctx: Ctx = Depends(require(
     except IntegrityError:
         ctx.db.rollback()
         raise HTTPException(409, f"Admission number {body.admission_no} is already used")
-    return learner_out(l)
+    return private(ctx, learner_out(l))
 
 
 # ================================================================== photo
@@ -209,7 +212,7 @@ def get_photo(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     p = ctx.db.scalar(select(LearnerPhoto).where(LearnerPhoto.learner_id == l.id))
     if p is None:
         raise HTTPException(404, "No photo yet")
-    return files.as_image(p.content_type, p.data)
+    return files.as_image(p.content_type, files.contents(p))
 
 
 @router.put("/{learner_id}/photo")
@@ -221,7 +224,8 @@ def put_photo(learner_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(
     if p is None:
         p = LearnerPhoto(tenant_id=ctx.tenant_id, learner_id=l.id)
         ctx.db.add(p)
-    p.content_type, p.data, p.size, p.uploaded_by, p.updated_at = ctype, data, len(data), ctx.user.id, now()
+    p.content_type, p.size, p.uploaded_by, p.updated_at = ctype, len(data), ctx.user.id, now()
+    files.keep(p, ctx.tenant_id, data)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.photo", "learner", l.id, size=len(data))
     try:
         ctx.db.commit()
@@ -273,7 +277,7 @@ def set_status(learner_id: int, body: StatusIn, ctx: Ctx = Depends(require(*ADMI
     l.left_on = None if body.status == "active" else date.today()
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.status", "learner", l.id, status=body.status, note=body.note)
     ctx.db.commit()
-    return learner_out(l)
+    return private(ctx, learner_out(l))
 
 
 class LeavingIn(BaseModel):
@@ -388,7 +392,7 @@ def build_statement(ctx: Ctx, l: Learner) -> dict:
         row = by_vh.setdefault(k, {"vote_head": k, "billed_cents": 0, "paid_cents": 0})
         row["billed_cents"] += b.amount
         row["paid_cents"] += b.paid
-    return {"learner": learner_out(l, pos.balance), "school": ctx.tenant.name, "entries": entries,
+    return {"learner": private(ctx, learner_out(l, pos.balance)), "school": ctx.tenant.name, "entries": entries,
             "by_vote_head": list(by_vh.values()), "balance_cents": pos.balance,
             "invoiced_cents": pos.invoiced, "paid_cents": pos.paid}
 

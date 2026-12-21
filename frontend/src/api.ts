@@ -91,6 +91,42 @@ export async function cachedGet<T = Json>(path: string): Promise<{ data: T; offl
   }
 }
 
+// ----- the last good copy of each page, for when the connection drops -----
+const PAGE_CACHE = "eb_cache:"; // cleared on sign-out (session.clear), so a shared computer keeps nothing
+const PAGE_MAX = 200_000; // characters: bigger answers (long lists, exports) are not kept
+
+const pageKey = (path: string) => `${PAGE_CACHE}${who() ?? "-"}:${path}`;
+
+function keep(path: string, data: unknown) {
+  if (session.support) return; // an Avinaya support view leaves nothing behind
+  const text = JSON.stringify({ at: Date.now(), data });
+  if (text.length > PAGE_MAX) return;
+  try {
+    localStorage.setItem(pageKey(path), text);
+  } catch { // full: drop the oldest half of the saved pages and try once more
+    const saved = Object.keys(localStorage).filter((k) => k.startsWith(PAGE_CACHE))
+      .map((k) => { try { return [k, JSON.parse(localStorage.getItem(k) || "{}").at || 0] as const; } catch { return [k, 0] as const; } })
+      .sort((a, b) => a[1] - b[1]);
+    saved.slice(0, Math.ceil(saved.length / 2)).forEach(([k]) => localStorage.removeItem(k));
+    try { localStorage.setItem(pageKey(path), text); } catch { /* still too full: skip */ }
+  }
+}
+
+/** GET for a page: the answer is kept, and when the network is down the kept copy is given with when it was saved. */
+export async function pageGet<T = Json>(path: string): Promise<{ data: T; savedAt: number | null }> {
+  try {
+    const data = await api<T>(path);
+    keep(path, data);
+    return { data, savedAt: null };
+  } catch (e) {
+    if (e instanceof ApiError && e.status < 500) throw e;
+    const hit = localStorage.getItem(pageKey(path));
+    if (!hit) throw e instanceof ApiError ? e : new Error("You are offline and this page has not been opened on this device before.");
+    const saved = JSON.parse(hit);
+    return { data: saved.data as T, savedAt: saved.at };
+  }
+}
+
 /** An image the API only gives to signed-in users, as a URL an <img> can show. Free it with URL.revokeObjectURL. */
 export async function imageUrl(path: string): Promise<string | null> {
   const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${session.token}` } });

@@ -91,8 +91,8 @@ function ExamView({ examId, onBack }: { examId: number; onBack: () => void }) {
             <Stat k="Weakest subject" v={an.subjects.at(-1)?.name || "—"} s={an.subjects.at(-1) && `mean ${an.subjects.at(-1).mean}`} tone="warn" />
           </div>
           <div className="grid g2">
-            <Card title="Subjects" pad={false}><table><thead><tr><th>Subject</th><th className="num">Mean</th><th>Grade</th><th className="num">High</th><th className="num">Low</th></tr></thead>
-              <tbody>{an.subjects.map((s: Json) => <tr key={s.code}><td>{s.name}</td><td className="num">{s.mean}</td><td>{s.mean_grade}</td><td className="num">{s.highest}</td><td className="num">{s.lowest}</td></tr>)}</tbody></table></Card>
+            <Card title="Subjects" pad={false}><table><thead><tr><th>Subject</th><th className="num">Mean</th><th>Grade</th><th className="num">High</th><th className="num">Low</th><th className="num">Dev.</th></tr></thead>
+              <tbody>{an.subjects.map((s: Json) => <tr key={s.code}><td>{s.name}</td><td className="num">{s.mean}</td><td>{s.mean_grade}</td><td className="num">{s.highest}</td><td className="num">{s.lowest}</td><td className="num"><Dev v={s.deviation} /></td></tr>)}</tbody></table></Card>
             <div className="stack">
               <Card title="Streams" pad={false}><table><tbody>{an.streams.map((s: Json) => <tr key={s.stream}><td>{s.stream}</td><td className="num">{s.entries} learners</td><td className="num"><strong>{s.mean}</strong></td></tr>)}</tbody></table></Card>
               <Card title="Grade distribution"><div className="row wrap">{Object.entries(an.grade_distribution).map(([g, n]) => <Badge key={g}>{g}: {n as number}</Badge>)}</div></Card>
@@ -101,9 +101,49 @@ function ExamView({ examId, onBack }: { examId: number; onBack: () => void }) {
               )}</Card>
             </div>
           </div>
+          <StreamGrid an={an} />
+          {an.teachers.length > 0 && (
+            <Card title="Teachers" pad={false}>
+              <div className="table-wrap"><table>
+                <thead><tr><th>#</th><th>Teacher</th><th>Classes</th><th className="num">Entries</th><th className="num">Mean</th><th>Grade</th><th className="num">Dev.</th></tr></thead>
+                <tbody>{an.teachers.map((r: Json, i: number) => (
+                  <tr key={r.teacher_id}><td>{i + 1}</td><td><strong>{r.name}</strong></td><td className="small">{r.classes.join(", ")}</td>
+                    <td className="num">{r.entries}</td><td className="num"><strong>{r.mean}</strong></td><td>{r.mean_grade}</td><td className="num"><Dev v={r.deviation} /></td></tr>
+                ))}</tbody>
+              </table></div>
+            </Card>
+          )}
         </>
       )}
     </Page>
+  );
+}
+
+function Dev({ v }: { v: number | null }) {
+  if (v === null || v === undefined) return null;
+  return <span className={v >= 0 ? "credit" : "owe"}>{v > 0 ? "+" : ""}{v}</span>;
+}
+
+// Streams down the side, subjects across: each cell is that class's mean in that subject, with its teacher.
+function StreamGrid({ an }: { an: Json }) {
+  if (!an.matrix?.length) return null;
+  const streams = [...new Set<string>(an.matrix.map((c: Json) => c.stream))];
+  const codes: string[] = an.subjects.map((s: Json) => s.code);
+  const cell = (st: string, code: string) => an.matrix.find((c: Json) => c.stream === st && c.code === code);
+  return (
+    <Card title="Class by subject" pad={false}>
+      <div className="table-wrap"><table>
+        <thead><tr><th>Stream</th>{codes.map((c) => <th key={c} className="num">{c}</th>)}</tr></thead>
+        <tbody>{streams.map((st) => (
+          <tr key={st}><td><strong>{st}</strong></td>{codes.map((code) => {
+            const c = cell(st, code);
+            return <td key={code} className="num" title={c?.teacher ? `Taught by ${c.teacher}` : undefined}>
+              {c ? <>{c.mean} <span className="muted small">{c.mean_grade}</span><br /><span className="small"><Dev v={c.deviation} /></span>{c.teacher && <div className="muted small">{c.teacher}</div>}</> : "—"}
+            </td>;
+          })}</tr>
+        ))}</tbody>
+      </table></div>
+    </Card>
   );
 }
 

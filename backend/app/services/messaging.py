@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..models import Guardian, LearnerGuardian, Message, Tenant
 from ..util import normalize_phone
-from . import billing
+from . import billing, push
 
 log = logging.getLogger("elimubora.messaging")
 
@@ -95,6 +95,10 @@ def send(db: Session, tenant_id: int | None, phone: str, body: str, kind: str = 
         route = "text" if reply else whatsapp_route(db, to, kind)
         if route is None:
             return None
+    if tenant_id and channel != "whatsapp" and kind in push.KINDS:
+        tenant = db.get(Tenant, tenant_id)
+        text = body[len(tenant.name) + 2:] if body.startswith(f"{tenant.name}: ") else body
+        push.to_phone(db, to, tenant.name, text, kind, {"learner_id": learner_id} if learner_id else None)
     if tenant_id and kind not in billing.ALWAYS_SENT and not billing.allows(db.get(Tenant, tenant_id), "messaging"):
         return None  # SMS and WhatsApp are not in the school's plan
     msg = Message(tenant_id=tenant_id, channel=channel, to_phone=to, body=body, kind=kind,

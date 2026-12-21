@@ -33,6 +33,8 @@ def test_photo_on_the_learner_and_the_id_card(school, client):
     r = client.get(f"/api/learners/{l['id']}/photo", headers=school.h)
     assert r.status_code == 200 and r.content == JPEG and r.headers["content-type"] == "image/jpeg"
     assert r.headers["x-content-type-options"] == "nosniff"
+    listed = {x["id"]: x["has_photo"] for x in school.get("/api/learners?q=PH1")["items"]}
+    assert listed == {l["id"]: True}
     assert up(PNG, "p.png").status_code == 200  # replaced, not added
     assert client.get(f"/api/learners/{l['id']}/photo", headers=school.h).headers["content-type"] == "image/png"
     assert school.get("/api/lms/storage")["by_kind"]["photos"] == {"files": 1, "bytes": len(PNG)}

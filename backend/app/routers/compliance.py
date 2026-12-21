@@ -5,7 +5,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
+from ..deps import ADMIN, FINANCE, Ctx, require, require_duty
 from ..models import CapitationRate, CapitationReceipt, Learner, PendingBill, Term, VoteHead
 from ..services import balances, kemis
 
@@ -15,12 +15,12 @@ router = APIRouter(prefix="/api/compliance", tags=["compliance"])
 # ---------------------------------------------------------------- KEMIS register
 
 @router.get("/kemis/report")
-def kemis_report(ctx: Ctx = Depends(require(*STAFF))):
+def kemis_report(ctx: Ctx = Depends(require_duty((*ADMIN, "deputy"), "office"))):
     return kemis.report(ctx.db, ctx.tenant)
 
 
 @router.get("/kemis/export.csv")
-def kemis_export(include_errors: bool = False, ctx: Ctx = Depends(require(*ADMIN, "deputy", "staff"))):
+def kemis_export(include_errors: bool = False, ctx: Ctx = Depends(require_duty((*ADMIN, "deputy"), "office"))):
     data = kemis.export_csv(ctx.db, ctx.tenant, only_ready=not include_errors)
     return StreamingResponse(iter([data]), media_type="text/csv",
                              headers={"Content-Disposition": f"attachment; filename=kemis-{ctx.tenant.slug}.csv"})

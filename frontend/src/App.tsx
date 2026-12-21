@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, outbox } from "./api";
-import { ACADEMIC, can, FINANCE, has, useAuth } from "./auth";
+import { applyBrand } from "./brand";
+import { useInstall } from "./install";
+import { ACADEMIC, can, duty, FINANCE, has, useAuth } from "./auth";
 import { Loading } from "./components/ui";
 import { Upgrade } from "./components/Upgrade";
 import Account from "./pages/Account";
 import Admissions from "./pages/Admissions";
 import Apply from "./pages/Apply";
+import SchoolSite from "./pages/SchoolSite";
 import Arrears from "./pages/Arrears";
 import Assets from "./pages/Assets";
 import Senior from "./pages/Senior";
@@ -22,11 +25,13 @@ import Dashboard from "./pages/Dashboard";
 import Exams from "./pages/Exams";
 import Expenses from "./pages/Expenses";
 import Fees from "./pages/Fees";
+import Gate from "./pages/Gate";
 import Group from "./pages/Group";
 import Insights from "./pages/Insights";
 import LearnerApp from "./pages/LearnerApp";
 import Lms from "./pages/Lms";
 import Platform from "./pages/Platform";
+import { Privacy, Terms } from "./pages/Legal";
 import Kemis from "./pages/Kemis";
 import LearnerDetail from "./pages/LearnerDetail";
 import Learners from "./pages/Learners";
@@ -50,7 +55,7 @@ import Transport from "./pages/Transport";
 
 const OPS = ["director", "principal", "deputy", "bursar", "staff"];
 
-type NavItem = { to: string; label: string; feature?: string; roles?: string[]; badge?: number };
+type NavItem = { to: string; label: string; feature?: string; roles?: string[]; duty?: string; badge?: number };
 
 function useOnline() {
   const [online, setOnline] = useState(navigator.onLine);
@@ -92,6 +97,7 @@ function Shell() {
   const [unmatched, setUnmatched] = useState(0);
   const loc = useLocation();
   const { online, queued, refused } = useOnline();
+  const install = useInstall();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
     const locked = !!me?.security?.mfa_required && me.security.signed_in_with !== "mfa";
@@ -124,18 +130,19 @@ function Shell() {
     ]],
     ["Academics", [
       { to: "/attendance", label: "Attendance" },
-      { to: "/assessment", label: "CBE assessment" },
-      { to: "/exams", label: "Exams & analysis" },
-      { to: "/senior", label: "Pathways & subjects" },
-      { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
-      { to: "/learning", feature: "learning", label: "Homework & quizzes" },
+      { to: "/assessment", label: "CBE assessment", roles: ACADEMIC },
+      { to: "/exams", label: "Exams & analysis", roles: ACADEMIC },
+      { to: "/senior", label: "Pathways & subjects", roles: ACADEMIC },
+      { to: "/report-cards", label: "Report cards", roles: ACADEMIC, duty: "office" },
+      { to: "/learning", feature: "learning", label: "Homework & quizzes", roles: ACADEMIC },
       { to: "/timetable", feature: "timetable", label: "Timetable" },
     ]],
     ["Insights", [
-      { to: "/insights", feature: "insights", label: "Ask, warnings & trends" },
+      { to: "/insights", feature: "insights", label: "Ask, warnings & trends", roles: [...ACADEMIC, "bursar"] },
       { to: "/group", feature: "branches", label: "Group & branches", roles: ["director"] },
     ]],
     ["Operations", [
+      { to: "/gate", feature: "operations", label: "Gate & scanners" },
       { to: "/transport", feature: "operations", label: "Transport" },
       { to: "/boarding", feature: "operations", label: "Boarding" },
       { to: "/library", feature: "operations", label: "Library" },
@@ -144,7 +151,7 @@ function Shell() {
     ]],
     ["School", [
       { to: "/messages", label: "Messages" },
-      { to: "/kemis", feature: "compliance", label: "KEMIS register" },
+      { to: "/kemis", feature: "compliance", label: "KEMIS register", roles: ["director", "principal", "deputy"], duty: "office" },
       { to: "/setup", label: "School setup" },
       { to: "/audit", label: "Audit log", roles: FINANCE },
     ]],
@@ -167,7 +174,7 @@ function Shell() {
           onKeyDown={(e) => { if (e.key === "Escape") setJump(""); if (e.key === "Enter") { const a = document.querySelector<HTMLAnchorElement>(".nav a"); if (a) { a.click(); setJump(""); a.blur(); } } }} />
         <nav className="nav">
           {groups.map(([g, items]) => {
-            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account") && (has(me, i.feature) || money)
+            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role) || (!!i.duty && duty(me, i.duty))) && (!locked || i.to === "/account") && (has(me, i.feature) || money)
               && (!jump.trim() || `${g} ${i.label}`.toLowerCase().includes(jump.trim().toLowerCase())));
             if (!visible.length) return null;
             return (
@@ -190,6 +197,7 @@ function Shell() {
           <div className="row">
             <button className="btn sm menu-btn" onClick={() => setOpen(!open)} aria-label="Menu">☰</button>
             <div className="who">
+              {me.school.logo && <img className="school-logo" src={me.school.logo} alt="" />}
               <span className="avatar" aria-hidden="true">{me.user.full_name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span>
               <div>
                 <strong>{me.school.name}</strong>
@@ -208,12 +216,13 @@ function Shell() {
                 {others.map((m) => <option key={m.membership_id} value={m.membership_id}>{m.school} ({m.role})</option>)}
               </select>
             )}
+            {install && <button className="btn sm" onClick={install} title="Opens in its own window and starts without internet">Install app</button>}
             <button className="btn sm" onClick={signOut}>Sign out</button>
           </div>
         </header>
         {(!online || queued > 0) && (
           <div className="offline-bar">
-            {!online ? "You are offline. Attendance, marks and bus check-ins are saved on this device and will sync when you reconnect." : ""}
+            {!online ? "You are offline. Pages show what was last loaded on this device. Attendance, marks, bus check-ins and gate scans are saved here and sync when you reconnect." : ""}
             {queued > 0 && ` ${queued} item(s) waiting to sync.`}
             {online && queued > 0 && <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => outbox.flush()}>Sync now</button>}
           </div>
@@ -271,6 +280,7 @@ function Shell() {
             <Route path="/bank" element={<BankRec />} />
             <Route path="/assets" element={<Assets />} />
             <Route path="/reports" element={<Reports />} />
+            <Route path="/gate" element={<Gate />} />
             <Route path="/transport" element={<Transport />} />
             <Route path="/boarding" element={<Boarding />} />
             <Route path="/library" element={<Library />} />
@@ -303,11 +313,16 @@ function SupportBanner({ until, reason }: { until: string; reason: string }) {
 
 export default function App() {
   const { me, loading } = useAuth();
+  const colour = me?.school?.brand_colour;
+  useEffect(() => applyBrand(colour), [colour]);
   if (loading) return <Loading />;
   return (
     <Routes>
       <Route path="/platform/*" element={<Platform />} />
       <Route path="/apply/:slug" element={<Apply />} />
+      <Route path="/s/:slug" element={<SchoolSite />} />
+      <Route path="/privacy" element={<Privacy />} />
+      <Route path="/terms" element={<Terms />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />
       <Route path="/" element={!me ? <Landing /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
       <Route path="/*" element={!me ? <Navigate to="/login" /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />

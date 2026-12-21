@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "ElimuBora",
+    "slug": "elimubora-parent",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.avinaya.elimubora"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#a3172c",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.avinaya.elimubora",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "elimubora",
+    "plugins": [
+      "expo-secure-store"
+    ],
+    "extra": {
+      "apiUrl": ""
+    }
+  }
+}

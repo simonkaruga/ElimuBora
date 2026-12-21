@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from ..deps import Ctx, require
 from ..models import (AttendanceRecord, Guardian, Learner, LearnerGuardian, Notice, Payment, ReportCard,
                       WalletTxn)
-from ..services import balances, wallet
+from ..services import balances, push, wallet
 from . import bus
 from .learners import build_statement
 from .mpesa import StkIn, start_stk, stk_status_for
@@ -124,3 +124,26 @@ def top_up_wallet(learner_id: int, body: TopUpIn, ctx: Ctx = Depends(require("pa
 @router.get("/children/{learner_id}/bus")
 def child_bus(learner_id: int, ctx: Ctx = Depends(require("parent"))):
     return bus.for_parent(ctx, _mine(ctx, learner_id))
+
+
+class PushIn(BaseModel):
+    token: str = Field(max_length=200)
+    platform: str = Field(pattern="^(android|ios)$")
+
+
+@router.post("/push")
+def register_push(body: PushIn, ctx: Ctx = Depends(require("parent"))):
+    """The parent app's push address on this phone. Called after sign-in and whenever the app opens."""
+    if not push.valid_token(body.token):
+        raise HTTPException(422, "Not a push token")
+    push.register(ctx.db, ctx.user.id, body.token, body.platform)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+@router.post("/push/remove")
+def remove_push(body: PushIn, ctx: Ctx = Depends(require("parent"))):
+    """On sign-out, so the phone stops getting this parent's news."""
+    push.unregister(ctx.db, ctx.user.id, body.token)
+    ctx.db.commit()
+    return {"ok": True}

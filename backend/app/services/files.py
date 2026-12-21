@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..models import LearnerPhoto, LmsFile, Tenant
-from . import antivirus, billing
+from . import antivirus, billing, storage
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_FILES = 5
@@ -102,8 +102,15 @@ def attach(db: Session, tenant_id: int, user_id: int, files: list[UploadFile], *
         raise HTTPException(422, "Choose a file")
     if have + len(files) > MAX_FILES:
         raise HTTPException(422, f"At most {MAX_FILES} files")
-    rows = [LmsFile(tenant_id=tenant_id, uploaded_by=user_id, **owner, **read_upload(f)) for f in files]
+    checked = [read_upload(f) for f in files]
+    rows = []
+    for c in checked:
+        data = c.pop("data")
+        rows.append(LmsFile(tenant_id=tenant_id, uploaded_by=user_id, **owner, **c))
+        rows[-1]._bytes = data
     make_room(db, tenant_id, sum(r.size for r in rows))
+    for r in rows:
+        keep(r, tenant_id, r._bytes)
     db.add_all(rows)
     db.flush()
     return rows
@@ -121,7 +128,31 @@ def by_owner(db: Session, col: str, ids) -> dict[int, list[dict]]:
     return out
 
 
+def keep(row: LmsFile | LearnerPhoto, tenant_id: int, data: bytes) -> None:
+    """Put a file's bytes where this server keeps files: the bucket (ELIMU_FILE_STORAGE=s3) or the row itself.
+    A bucket object whose transaction then fails is removed by the daily sweep (system.tidy)."""
+    if storage.enabled():
+        key = storage.new_key(tenant_id)
+        try:
+            storage.put(key, data, row.content_type)
+        except storage.StorageError as exc:
+            raise HTTPException(503, f"{exc}. Try again in a few minutes.") from exc
+        row.storage_key, row.data = key, None
+    else:
+        row.storage_key, row.data = None, data
+
+
+def contents(row: LmsFile | LearnerPhoto) -> bytes:
+    """A file's bytes, wherever they are. Files from before a move to the bucket are still in the database."""
+    if row.storage_key is None:
+        return row.data or b""
+    try:
+        return storage.get(row.storage_key)
+    except storage.StorageError as exc:
+        raise HTTPException(503, f"{exc}. Try again in a few minutes.") from exc
+
+
 def as_download(f: LmsFile) -> Response:
-    return Response(f.data, media_type=f.content_type, headers={
+    return Response(contents(f), media_type=f.content_type, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f.filename)}",
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})

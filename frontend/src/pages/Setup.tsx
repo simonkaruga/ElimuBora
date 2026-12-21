@@ -6,7 +6,7 @@ import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Tabs, useAction
 import { date } from "../format";
 import { invalidateLookups, useLookups } from "../lookups";
 
-type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription" | "access";
+type Tab = "school" | "site" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription" | "access";
 
 export default function Setup() {
   const { me } = useAuth();
@@ -17,8 +17,9 @@ export default function Setup() {
   const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
-      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
+      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"]] as [Tab, string][]).concat(admin ? [["site", "Brand & website"]] : []).concat([["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
       {tab === "school" && <School />}
+      {tab === "site" && admin && <Site />}
       {tab === "calendar" && <Calendar />}
       {tab === "grades" && <Grades />}
       {tab === "voteheads" && <VoteHeads />}
@@ -179,10 +180,30 @@ function VoteHeads() {
   );
 }
 
+/** Extra trust a general "staff" login can be given. Without a duty a guard, cook or driver sees neither. */
+const DUTIES: [string, string, string][] = [
+  ["nurse", "School nurse", "Opens the sick bay and learners' health notes"],
+  ["office", "School office", "Opens the learner register and the KEMIS export"],
+];
+
+function DutyPicker({ value, onChange, disabled }: { value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
+  return (
+    <div className="duty-picker">
+      {DUTIES.map(([k, label, what]) => (
+        <label key={k} className="check" title={what}>
+          <input type="checkbox" checked={value.includes(k)} disabled={disabled}
+            onChange={(e) => onChange(e.target.checked ? [...value, k] : value.filter((x) => x !== k))} /> {label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function Staff() {
   const { me } = useAuth();
   const { data, reload } = useApi("/setup/staff");
-  const [f, setF] = useState({ full_name: "", phone: "", email: "", role: "teacher", password: "" });
+  const blank = { full_name: "", phone: "", email: "", role: "teacher", password: "", duties: [] as string[] };
+  const [f, setF] = useState(blank);
   const { busy, run } = useAction();
   if (!data) return <Loading />;
   const admin = can(me, "director", "principal");
@@ -190,7 +211,10 @@ function Staff() {
     <div className="grid g2">
       <Card pad={false} title="Staff accounts">
         <table><tbody>{data.map((s: Json) => (
-          <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge></td>
+          <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge>
+              {s.role === "staff" && (admin && s.is_active
+                ? <DutyPicker value={s.duties || []} disabled={busy} onChange={(d) => run(() => api(`/setup/staff/${s.membership_id}/duties`, { method: "PUT", body: { duties: d } }), "Duties saved").then(reload)} />
+                : (s.duties || []).map((d: string) => <div key={d} className="muted small">{DUTIES.find(([k]) => k === d)?.[1] || d}</div>))}</td>
             <td className="num">{admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost" title="End their session on every device, e.g. when a phone is lost" onClick={() => confirm(`Sign ${s.full_name} out on every device? They can sign in again.`) && run(() => api(`/setup/staff/${s.membership_id}/sign-out`, { method: "POST" }), "Signed out everywhere")}>Sign out</button>}
               {admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${s.full_name}'s access?`) && run(() => api(`/setup/staff/${s.membership_id}/deactivate`, { method: "POST" }), "Access removed").then(reload)}>Remove</button>}</td></tr>
         ))}</tbody></table>
@@ -201,11 +225,12 @@ function Staff() {
             <Field label="Full name"><input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></Field>
             <div className="form cols">
               <Field label="Phone"><input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
-              <Field label="Role"><select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{["principal", "deputy", "bursar", "teacher", "staff", "director"].map((r) => <option key={r}>{r}</option>)}</select></Field>
+              <Field label="Role"><select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value, duties: [] })}>{["principal", "deputy", "bursar", "teacher", "staff", "director"].map((r) => <option key={r}>{r}</option>)}</select></Field>
             </div>
+            {f.role === "staff" && <Field label="Duties" hint="Staff logins are for the office, the nurse, the gate, drivers and stores. Tick only what this person's job needs: without a duty they cannot open health records or the learner register."><DutyPicker value={f.duties} onChange={(d) => setF({ ...f, duties: d })} /></Field>}
             <Field label="Email (optional)"><input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Temporary password" hint="At least 8 characters"><input value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
-            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), (r: Json) => r.own_password ? "Added. They already have an ElimuBora account, so they sign in with their own password (or “Forgot password”), not this one." : "Staff added").then(() => { setF({ full_name: "", phone: "", email: "", role: "teacher", password: "" }); reload(); })}>Add</button>
+            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), (r: Json) => r.own_password ? "Added. They already have an ElimuBora account, so they sign in with their own password (or “Forgot password”), not this one." : "Staff added").then(() => { setF(blank); reload(); })}>Add</button>
           </div>
         </Card>
       )}
@@ -506,5 +531,146 @@ function PayoutKeys() {
             <button className="btn ghost" onClick={() => setEdit(false)}>Cancel</button></div></>}
       </div>
     </Card>
+  );
+}
+
+/** Shrink a logo to at most 512 px, keeping a transparent background, so it stays well under 300 KB. */
+async function logoFile(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 512 / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const as = (type: string, q?: number) => new Promise<Blob>((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error("Could not read that image"))), type, q));
+  const png = await as("image/png");
+  return png.size <= 280 * 1024 ? png : as("image/webp", 0.9);
+}
+
+/** Shrink a cover photo to 1600 px wide as a JPEG: sharp on a big screen, well under the 900 KB limit. */
+async function coverFile(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / img.width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  for (const q of [0.82, 0.7, 0.55]) {
+    const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", q));
+    if (!b) throw new Error("Could not read that photo");
+    if (b.size <= 850 * 1024) return b;
+  }
+  throw new Error("That photo is too detailed to shrink. Try another one.");
+}
+
+const RED = "#a3172c";
+
+function Site() {
+  const { refresh } = useAuth();
+  const { data, reload } = useApi("/site");
+  const { busy, run } = useAction();
+  const [colour, setColour] = useState<string | null>(null);
+  const [w, setW] = useState<Json | null>(null);
+  const [post, setPost] = useState<Json | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    setColour(data.brand_colour || RED);
+    setW({ ...data.website, highlights: data.website.highlights.join("\n") });
+  }, [data]);
+  if (!data || !w || colour === null) return <Loading />;
+  const link = `${location.origin}/s/${data.slug}`;
+  const pick = (file?: File) => file && run(async () => {
+    const form = new FormData();
+    const blob = await logoFile(file);
+    form.append("file", blob, blob.type === "image/png" ? "logo.png" : "logo.webp");
+    await api("/site/logo", { method: "PUT", form });
+    reload(); refresh();
+  }, "Logo saved");
+  const pickCover = (file?: File) => file && run(async () => {
+    const form = new FormData();
+    form.append("file", await coverFile(file), "cover.jpg");
+    await api("/site/cover", { method: "PUT", form });
+    reload(); refresh();
+  }, "Cover photo saved");
+  const saveColour = (c: string | null) => run(async () => { await api("/site/brand", { method: "PUT", body: { brand_colour: c } }); reload(); refresh(); }, "Colour saved");
+  const saveSite = (published: boolean) => run(async () => {
+    await api("/site/website", { method: "PUT", body: { published, motto: w.motto, about: w.about, highlights: String(w.highlights).split("\n").map((h) => h.trim()).filter(Boolean) } });
+    reload();
+  }, published ? "Website published" : "Website saved");
+  const savePost = () => run(async () => {
+    const body = { title: post.title, body: post.body, published: post.published };
+    await api(post.id ? `/site/posts/${post.id}` : "/site/posts", { method: post.id ? "PUT" : "POST", body });
+    setPost(null); reload();
+  }, post?.id ? "News updated" : "News added");
+  return (
+    <div className="grid g2">
+      <Card title="Logo and colour">
+        <div className="form">
+          <div className="brand-preview">
+            {data.logo ? <img src={data.logo} alt="School logo" /> : <span className="muted small">No logo yet</span>}
+            <div className="toolbar">
+              <label className="btn sm">{data.logo ? "Change logo" : "Add logo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} /></label>
+              {data.logo && <button className="btn sm ghost" disabled={busy} onClick={() => run(async () => { await api("/site/logo", { method: "DELETE" }); reload(); refresh(); }, "Logo removed")}>Remove</button>}
+            </div>
+          </div>
+          <p className="muted small" style={{ margin: 0 }}>A PNG with a clear background looks best. It shows at the top of the portal, on report cards, receipts and the school website.</p>
+          <Field label="School colour" hint="Buttons, links and the menu take this colour. A light colour is darkened so text on it stays readable.">
+            <div className="row" style={{ gap: 8 }}>
+              <input type="color" value={colour} onChange={(e) => setColour(e.target.value)} style={{ width: 52, padding: 2, height: 40 }} aria-label="Pick a colour" />
+              <input value={colour} onChange={(e) => setColour(e.target.value)} maxLength={7} style={{ width: 110 }} aria-label="Colour code" />
+              <button className="btn sm primary" disabled={busy || !/^#[0-9a-f]{6}$/i.test(colour)} onClick={() => saveColour(colour.toLowerCase() === RED ? null : colour)}>Save colour</button>
+              {data.brand_colour && <button className="btn sm ghost" disabled={busy} onClick={() => saveColour(null)}>Use ElimuBora red</button>}
+            </div>
+          </Field>
+        </div>
+      </Card>
+      <Card title="Cover photo">
+        <div className="form">
+          <div className={`cover-preview ${data.cover ? "" : "empty"}`}>
+            {data.cover ? <img src={data.cover} alt="The school's cover photo" /> : <span className="muted small">No cover photo yet. The dashboard shows a classroom photo until you add one.</span>}
+          </div>
+          <div className="toolbar">
+            <label className="btn sm">{data.cover ? "Change photo" : "Add photo"}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={(e) => { pickCover(e.target.files?.[0]); e.target.value = ""; }} /></label>
+            {data.cover && <button className="btn sm ghost" disabled={busy} onClick={() => run(async () => { await api("/site/cover", { method: "DELETE" }); reload(); refresh(); }, "Cover photo removed")}>Remove</button>}
+          </div>
+          <p className="muted small" style={{ margin: 0 }}>A wide photo of your school: the gate, the buildings, an assembly or learners in class. It goes across the top of the dashboard and of your school website, so anyone can see it. Use a photo the school has permission to share.</p>
+        </div>
+      </Card>
+      <Card title="School website" actions={w.published ? <Badge tone="green">Published</Badge> : <Badge>Not published</Badge>}>
+        <div className="form">
+          <p className="muted small" style={{ margin: 0 }}>A free page for your school at <a href={link} target="_blank" rel="noreferrer">{link}</a>, with your logo, contacts, news{data.admissions_open ? " and the online application form" : ". Open online admissions to add an Apply button"}.</p>
+          <Field label="Motto"><input value={w.motto} maxLength={160} onChange={(e) => setW({ ...w, motto: e.target.value })} /></Field>
+          <Field label="About the school" hint="Who you are, the levels you teach, what makes the school special"><textarea rows={6} value={w.about} maxLength={4000} onChange={(e) => setW({ ...w, about: e.target.value })} /></Field>
+          <Field label="Highlights" hint="One per line, up to 8. For example: CBE from PP1 to Grade 9"><textarea rows={4} value={w.highlights} onChange={(e) => setW({ ...w, highlights: e.target.value })} /></Field>
+          <div className="toolbar">
+            {w.published
+              ? <><button className="btn primary" disabled={busy} onClick={() => saveSite(true)}>Save changes</button><button className="btn" disabled={busy} onClick={() => saveSite(false)}>Take website down</button></>
+              : <><button className="btn primary" disabled={busy || !w.about.trim()} onClick={() => saveSite(true)}>Publish website</button><button className="btn" disabled={busy} onClick={() => saveSite(false)}>Save without publishing</button></>}
+          </div>
+        </div>
+      </Card>
+      <Card title="News on the website" actions={<button className="btn sm primary" onClick={() => setPost({ title: "", body: "", published: true })}>Add news</button>}>
+        {data.posts.length === 0 ? <Empty>No news yet. Add sports days, open days, results and term dates.</Empty> : (
+          <table><tbody>{data.posts.map((p: Json) => (
+            <tr key={p.id}>
+              <td><strong>{p.title}</strong><div className="muted small">{date(p.created_at)}{!p.published && " · hidden"}</div></td>
+              <td className="num" style={{ whiteSpace: "nowrap" }}>
+                <button className="btn sm" onClick={() => setPost(p)}>Edit</button>{" "}
+                <button className="btn sm ghost" disabled={busy} onClick={() => confirm(`Delete “${p.title}”?`) && run(async () => { await api(`/site/posts/${p.id}`, { method: "DELETE" }); reload(); }, "News deleted")}>Delete</button>
+              </td>
+            </tr>))}</tbody></table>
+        )}
+      </Card>
+      {post && (
+        <Modal title={post.id ? "Edit news" : "Add news"} onClose={() => setPost(null)}
+          footer={<><button className="btn" onClick={() => setPost(null)}>Cancel</button><button className="btn primary" disabled={busy || post.title.trim().length < 2 || post.body.trim().length < 2} onClick={savePost}>{post.id ? "Save news" : "Add news"}</button></>}>
+          <div className="form">
+            <Field label="Title"><input value={post.title} maxLength={200} onChange={(e) => setPost({ ...post, title: e.target.value })} /></Field>
+            <Field label="Story"><textarea rows={8} value={post.body} maxLength={8000} onChange={(e) => setPost({ ...post, body: e.target.value })} /></Field>
+            <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={post.published} onChange={(e) => setPost({ ...post, published: e.target.checked })} /> Show on the website</label>
+          </div>
+        </Modal>
+      )}
+    </div>
   );
 }

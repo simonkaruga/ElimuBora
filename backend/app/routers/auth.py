@@ -13,6 +13,7 @@ from ..models import Guardian, Membership, OtpCode, Tenant, User
 from ..security import hash_otp, hash_password, make_token, new_otp, verify_password
 from ..services import defaults, messaging, throttle
 from ..util import audit, normalize_phone, now
+from . import site
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -23,7 +24,8 @@ def _lifetime(role: str) -> timedelta:
 
 
 def _membership_out(m: Membership) -> dict:
-    return {"membership_id": m.id, "tenant_id": m.tenant_id, "school": m.tenant.name, "role": m.role}
+    return {"membership_id": m.id, "tenant_id": m.tenant_id, "school": m.tenant.name, "role": m.role,
+            "duties": m.duties or []}
 
 
 def _session(user: User, memberships: list[Membership], amr: str) -> dict:
@@ -254,7 +256,7 @@ def me(ctx: Ctx = Depends(get_ctx)):
                 "active": active, "memberships": [active],
                 "security": {"mfa_enabled": True, "signed_in_with": "support", "mfa_required": False},
                 "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
-                           "paybill": ctx.tenant.mpesa_shortcode},
+                           "paybill": ctx.tenant.mpesa_shortcode, **site.brand(ctx.db, ctx.tenant)},
                 "billing": ctx.billing,
                 "support": {"id": ctx.support.id, "reason": ctx.support.reason, "ends_at": ctx.support.ends_at}}
     return {"user": {"id": ctx.user.id, "full_name": ctx.user.full_name, "phone": ctx.user.phone,
@@ -265,7 +267,7 @@ def me(ctx: Ctx = Depends(get_ctx)):
             "security": {"mfa_enabled": mfa_enabled(ctx.db, ctx.user.id), "signed_in_with": ctx.amr,
                          "mfa_required": ctx.role in MFA_ROLES and bool((ctx.tenant.settings or {}).get("require_mfa"))},
             "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
-                       "paybill": ctx.tenant.mpesa_shortcode},
+                       "paybill": ctx.tenant.mpesa_shortcode, **site.brand(ctx.db, ctx.tenant)},
             "billing": ctx.billing if ctx.role not in ("parent", "learner") else {"features": ctx.billing["features"]}}
 
 

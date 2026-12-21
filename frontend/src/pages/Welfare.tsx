@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, Json } from "../api";
-import { can, useAuth } from "../auth";
+import { can, duty, useAuth } from "../auth";
 import { LearnerPicker } from "../components/PaymentForms";
 import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Tabs, useAction, useApi } from "../components/ui";
 import { date } from "../format";
@@ -15,9 +15,11 @@ const OUTCOMES: Record<string, string> = { back_to_class: "Back to class", rest:
 
 export default function Welfare() {
   const { me } = useAuth();
-  const health = can(me, "director", "principal", "deputy", "staff");
-  const [tab, setTab] = useState<Tab>("conduct");
-  const tabs: [Tab, string][] = [["conduct", "Discipline & merits"], ...(health ? [["clinic", "Sick bay"]] as [Tab, string][] : []), ["exeat", "Exeat & gate"], ["visitors", "Visitors"]];
+  // privacy: discipline is for leaders and teachers, the sick bay for leaders and the nurse
+  const discipline = can(me, "director", "principal", "deputy", "teacher");
+  const health = can(me, "director", "principal", "deputy") || duty(me, "nurse");
+  const [tab, setTab] = useState<Tab>(discipline ? "conduct" : health ? "clinic" : "exeat");
+  const tabs: [Tab, string][] = [...(discipline ? [["conduct", "Discipline & merits"]] as [Tab, string][] : []), ...(health ? [["clinic", "Sick bay"]] as [Tab, string][] : []), ["exeat", "Exeat & gate"], ["visitors", "Visitors"]];
   return (
     <Page title="Welfare" sub="Discipline and merits, the sick bay, leave-out passes checked at the gate, and the visitors' book">
       <Tabs value={tab} onChange={setTab} tabs={tabs} />

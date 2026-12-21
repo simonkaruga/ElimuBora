@@ -15,10 +15,10 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import STAFF, Ctx, _payload, _user, bearer, mfa_enabled, require, support_allowed
 from ..models import (AgentCommission, AgentLead, AgentSchool, AuditLog, Learner, Membership, PlatformInvoice, PlatformPayment, PlatformStkRequest,
-                      ErrorEvent, PlatformUser, SupportSession, Tenant, User, UserMfa)
+                      AgentPayout, ErrorEvent, PlatformUser, SupportSession, Tenant, User, UserMfa)
 from ..security import (hash_password, hash_recovery, make_token, new_recovery_codes, new_totp_secret, otpauth_uri,
                         totp_match, verify_password)
-from ..services import billing, mpesa, system, throttle
+from ..services import billing, mpesa, payouts, system, throttle
 from ..services.billing import COMMISSION_DAYS, PLANS, active_learners
 from ..util import audit, kes, normalize_phone, now
 from .account import _check_mfa_code as check_mfa_code
@@ -739,9 +739,18 @@ def update_agent(agent_id: int, body: AgentPatch, who=Depends(platform_user("adm
     return {"id": pu.id, "commission_pct": pu.commission_pct, "is_active": pu.is_active, "county": pu.county}
 
 
-def _commission(c: AgentCommission, school: str, number: str, agent: str | None = None) -> dict:
+def _commission(c: AgentCommission, school: str, number: str, agent: str | None = None, payout=None) -> dict:
     return {"id": c.id, "agent_id": c.agent_id, "agent": agent, "school": school, "invoice": number,
-            "amount_cents": c.amount_cents, "status": c.status, "paid_on": c.paid_on, "created_at": c.created_at}
+            "amount_cents": c.amount_cents, "status": c.status, "paid_on": c.paid_on, "created_at": c.created_at,
+            "payout": payouts.agent_payout_out(payout) if payout else None}
+
+
+def _latest_payouts(db: Session, ids) -> dict:
+    out = {}
+    for p in db.scalars(select(AgentPayout).where(AgentPayout.commission_id.in_(list(ids) or [0]))
+                        .order_by(AgentPayout.id)):
+        out[p.commission_id] = p  # the newest one wins
+    return out
 
 
 @router.get("/commissions")
@@ -753,7 +762,9 @@ def list_commissions(status: str | None = None, who=Depends(platform_user("admin
          .join(PlatformUser, PlatformUser.id == AgentCommission.agent_id))
     if status:
         q = q.where(AgentCommission.status == status)
-    return [_commission(c, s, n, a) for c, s, n, a in db.execute(q.order_by(AgentCommission.id.desc()))]
+    rows = db.execute(q.order_by(AgentCommission.id.desc())).all()
+    last = _latest_payouts(db, [c.id for c, *_ in rows])
+    return [_commission(c, s, n, a, last.get(c.id)) for c, s, n, a in rows]
 
 
 @router.post("/commissions/{commission_id}/paid")
@@ -767,6 +778,38 @@ def commission_paid(commission_id: int, who=Depends(platform_user("admin"))):
     c.status, c.paid_on = "paid", date.today()
     db.commit()
     return {"id": c.id, "status": c.status, "paid_on": c.paid_on}
+
+
+@router.post("/commissions/{commission_id}/pay-mpesa")
+def commission_pay_mpesa(commission_id: int, who=Depends(platform_user("admin"))):
+    """Send the commission to the agent's phone from Avinaya's M-Pesa B2C account."""
+    db, user, _ = who
+    try:
+        p = payouts.pay_commission(db, commission_id, user.id)
+    except payouts.PayoutError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc))
+    return payouts.agent_payout_out(p)  # the payout row records who sent it and when (not a school's log)
+
+
+class SettleIn(BaseModel):
+    outcome: str = Field(pattern="^(paid|failed)$")
+    receipt: str | None = Field(None, max_length=30)
+
+
+@router.post("/agent-payouts/{payout_id}/settle")
+def settle_agent_payout(payout_id: int, body: SettleIn, who=Depends(platform_user("admin"))):
+    """For a payout whose result never came: someone checked Avinaya's M-Pesa statement."""
+    db, user, _ = who
+    p = db.get(AgentPayout, payout_id, with_for_update=True)
+    if p is None:
+        raise HTTPException(404, "Payout not found")
+    try:
+        payouts.resolve_agent(db, p, body.outcome, (body.receipt or "").strip().upper() or None)
+    except payouts.PayoutError as exc:
+        raise HTTPException(409, str(exc))
+    db.commit()
+    return payouts.agent_payout_out(p)
 
 
 # ----------------------------------------------------------------------------------------------- agent

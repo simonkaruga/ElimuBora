@@ -89,7 +89,7 @@ def test_solver_fills_a_whole_school():
     p = tt.Problem(bells, units)
     placed = tt.solve(p, seed=1)
     check_rules(p, placed)
-    assert len(placed) == len(units) and sum(u.size for u in units) == 2 * (2 * 24 + 3 * 28 + 3 * 34 + 3 * 40)
+    assert len(placed) == len(units) and sum(u.size for u in units) == 2 * (2 * 24 + 3 * 30 + 3 * 34 + 3 * 40)
 
 
 @pytest.mark.parametrize("seed", range(2))
@@ -123,8 +123,9 @@ def test_solver_respects_limits_and_leaves_out_what_cannot_fit():
 
 def test_usual_week_matches_the_published_totals():
     total = {k: sum(v.values()) for k, v in tt.USUAL.items()}
-    # published totals less the PPI lesson, and less two indigenous-language lessons in lower primary
-    assert total == {"pre_primary": 24, "lower": 28, "upper": 34, "junior": 40}
+    # the published totals less the PPI lesson, which is held outside the daily periods
+    assert total == {"pre_primary": 24, "lower": 30, "upper": 34, "junior": 40}
+    assert tt.usual_for("primary", "Grade 2")["IND"] == 2 and "IND" not in tt.usual_for("primary", "Grade 5")
     assert tt.usual_for("primary", "Grade 3")["CRA"] == 7 and tt.usual_for("primary", "Grade 4")["CAS"] == 6
     assert tt.usual_for("senior", "Grade 10") == {}
 

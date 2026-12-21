@@ -1,4 +1,4 @@
-import { IdCards } from "../components/Documents";
+import { AuthImg, IdCards } from "../components/Documents";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, Json } from "../api";
@@ -49,7 +49,10 @@ export default function Learners() {
                 {data.items.map((l: Json) => (
                   <tr key={l.id} className="click" onClick={() => nav(`/learners/${l.id}`)}>
                     <td>{l.admission_no}</td>
-                    <td><strong>{l.full_name}</strong></td>
+                    <td><span className="who-cell">{l.has_photo
+                      ? <AuthImg className="avatar" path={`/learners/${l.id}/photo`} alt="" />
+                      : <span className="avatar none" aria-hidden="true">{l.full_name.split(/\s+/).slice(0, 2).map((w: string) => w[0]).join("").toUpperCase()}</span>}
+                      <strong>{l.full_name}</strong></span></td>
                     <td>{l.grade} {l.stream}</td>
                     <td>{l.upi || <span className="muted">—</span>}</td>
                     <td><Status s={l.status} /></td>
