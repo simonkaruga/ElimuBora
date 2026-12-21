@@ -43,6 +43,17 @@ def pending(url: str | None = None) -> bool:
     return current != ScriptDirectory.from_config(_config(url)).get_current_head()
 
 
+def behind(url: str | None = None) -> bool:
+    """The database is older than this code. (A newer one is fine: that is a deploy in progress.)"""
+    url = url or _url()
+    script = ScriptDirectory.from_config(_config(url))
+    engine = create_engine(url, poolclass=pool.NullPool)
+    with engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+    return current is None or (current != script.get_current_head()
+                               and current in {r.revision for r in script.walk_revisions()})
+
+
 def upgrade(url: str | None = None) -> None:
     url = url or _url()
     cfg = _config(url)
@@ -58,7 +69,7 @@ def upgrade(url: str | None = None) -> None:
 
 def grant_app_role(url: str | None = None) -> None:
     """Let the API's own (non-owner) role read and write every table, now and in later migrations. Safe to
-    repeat. Row-level security applies to that role because it neither owns the tables nor bypasses RLS."""
+    repeat. It may add to the audit log but never change or delete it. Row-level security applies to that role because it neither owns the tables nor bypasses RLS."""
     role = get_settings().db_app_role
     if not role:
         return
@@ -68,6 +79,8 @@ def grant_app_role(url: str | None = None) -> None:
         for stmt in (f"GRANT USAGE ON SCHEMA public TO {q}",
                      f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {q}",
                      f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {q}",
+                     f"REVOKE UPDATE, DELETE ON audit_logs FROM {q}",
+                     f"REVOKE INSERT, UPDATE, DELETE ON alembic_version, backup_runs FROM {q}",
                      f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {q}",
                      f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {q}"):
             conn.execute(text(stmt))

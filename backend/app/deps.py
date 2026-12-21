@@ -34,10 +34,21 @@ def mfa_enabled(db: Session, user_id: int) -> bool:
         is not None
 
 
+def can_open(user: User, m: Membership, amr: str | None) -> bool:
+    """Whether this sign-in may use a membership. A password chosen before anyone proved they hold the phone
+    (User.password_tenant_id) opens staff roles in the school that set it, and nothing else."""
+    if m.role not in allowed_roles(amr):
+        return False
+    return amr not in ("pwd", "mfa") or user.password_tenant_id is None or \
+        (m.tenant_id == user.password_tenant_id and m.role in STAFF)
+
+
 def check_sign_in(db: Session, user: User, m: Membership, amr: str | None) -> None:
     """Refuse a membership the sign-in method cannot open. Raises 403."""
     if m.role not in allowed_roles(amr):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in with your password to use this role")
+    if not can_open(user, m, amr):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Confirm your phone under My account first")
     if m.role in STAFF and amr != "mfa" and mfa_enabled(db, user.id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Two-step sign-in is on for this account; sign in again")
 
@@ -52,6 +63,7 @@ class Ctx:
     tenant: Tenant
     amr: str | None = None
     background: bool = False  # running inside the job worker
+    job_id: int | None = None  # which job, when in the background
     billing: dict | None = None  # the school's standing with ElimuBora (services.billing.state)
 
     @property
@@ -62,9 +74,11 @@ class Ctx:
     def role(self) -> str:
         return self.membership.role
 
-    def get(self, model, obj_id: int):
-        """Fetch a row by id inside this school, or 404. Never leaks another school's row."""
-        obj = self.db.get(model, obj_id)
+    def get(self, model, obj_id: int, lock: bool = False):
+        """Fetch a row by id inside this school, or 404. Never leaks another school's row.
+        lock: hold the row until commit and read it afresh. Use it before checking a status and then acting on it,
+        so a double click or two people at once cannot both pass the check."""
+        obj = self.db.get(model, obj_id, with_for_update={"of": model} if lock else None, populate_existing=lock)
         if obj is None or getattr(obj, "tenant_id", None) != self.tenant_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"{model.__name__} not found")
         return obj
@@ -83,6 +97,8 @@ def _user(db: Session, payload: dict) -> User:
     user = db.get(User, int(payload["sub"]))
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account disabled")
+    if payload.get("sv", 0) != user.session_version:  # signed out everywhere, or the password changed since
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "You were signed out. Sign in again")
     return user
 
 
@@ -116,6 +132,7 @@ def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depen
         # the school requires two-step sign-in for this role: only the account pages work until it is set up
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your school requires two-step sign-in. "
                                                        "Set it up under My account first.")
+    request.state.school_id = tenant.id  # for the error log
     set_tenant(db, tenant.id)  # row-level security: from here on this session sees only this school
     standing = billing.enforce(db, tenant, membership.role, request.method, request.url.path)  # 402 if not in plan
     return Ctx(db=db, user=user, membership=membership, tenant=tenant, amr=amr, billing=standing)

@@ -39,15 +39,18 @@ def record(db: Session, tenant_id: int, *, amount_cents: int, method: str, learn
            reference: str | None = None, bill_ref: str | None = None, payer_name: str | None = None,
            payer_phone: str | None = None, received_at: datetime | None = None, raw: dict | None = None,
            user_id: int | None = None, notes: str | None = None, in_kind_description: str | None = None,
-           match_source: str | None = None, notify: bool = True) -> tuple[Payment, bool]:
-    """Returns (payment, created). Idempotent on (method, reference): a repeated callback is a no-op."""
+           match_source: str | None = None, notify: bool = True, after_void: bool = False) -> tuple[Payment, bool]:
+    """Returns (payment, created). Idempotent on (method, reference): a repeated callback is a no-op.
+    after_void: a person is recording again money whose first receipt was voided (it went to the wrong learner).
+    Callbacks and statement imports never do, or a voided receipt would come back with the next statement."""
     if amount_cents <= 0:
         raise PaymentError("Amount must be positive")
     reference = (reference or "").strip() or None
     if reference:
         existing = db.scalar(select(Payment).where(Payment.tenant_id == tenant_id, Payment.method == method,
-                                                   Payment.reference == reference))
-        if existing:
+                                                   Payment.reference == reference)
+                             .order_by((Payment.status == "voided")).limit(1))  # a live one first
+        if existing and not (after_void and existing.status == "voided"):
             return existing, False
         if method == "mpesa":
             from . import wallet

@@ -11,7 +11,7 @@ from app.db import Base, SessionLocal, engine, set_tenant
 from app.models import Job, Learner, Membership, User, UserMfa
 from app.security import make_token, totp_now
 from app.services import jobs
-from tests.conftest import School, unique_phone
+from tests.conftest import School, confirm_phone, unique_phone
 
 
 def as_token(client, token) -> School:
@@ -84,14 +84,18 @@ def test_sms_code_never_opens_a_staff_role(school, client):
     # a token from before this rule (no amr) is treated like an SMS session
     with SessionLocal() as db:
         u = db.scalar(select(User).where(User.phone == "254" + school.phone[1:]))
-        old = make_token(u.id, director_mid, timedelta(hours=1))
+        old = make_token(u, director_mid, timedelta(hours=1))
     assert client.get("/api/learners", headers={"Authorization": f"Bearer {old}"}).status_code == 403
-    # a password session may still switch to the parent role and back
+    # a password chosen before the phone was proved opens this school's staff roles only
+    assert {m["role"] for m in school.get("/api/auth/me")["memberships"]} == {"director"}
+    confirm_phone(school)
+    # then a password session may switch to the parent role and back
     pm = next(m for m in school.get("/api/auth/me")["memberships"] if m["role"] == "parent")
     assert school.post(f"/api/auth/use/{pm['membership_id']}")["active"]["role"] == "parent"
 
 
 def _enable_mfa(school: School) -> tuple[str, list[str]]:
+    confirm_phone(school)
     setup = school.post("/api/auth/mfa/setup", {"password": "password123"})
     r = school.post("/api/auth/mfa/enable", {"code": totp_now(setup["secret"])})
     school.token, school.h = r["token"], {"Authorization": f"Bearer {r['token']}"}
@@ -103,7 +107,8 @@ def _login(client, phone, password="password123"):
 
 
 def test_two_step_sign_in(school, client):
-    school.post("/api/auth/mfa/setup", {"password": "wrong-password"}, expect=401)
+    school.post("/api/auth/mfa/setup", {"password": "wrong-password"}, expect=400)
+    school.post("/api/auth/mfa/setup", {"password": "password123"}, expect=409)  # phone not confirmed yet
     old_token = school.token
     secret, recovery = _enable_mfa(school)
     assert len(recovery) == 10
@@ -170,7 +175,7 @@ def test_password_reset_and_change(school, client):
     assert ok.status_code == 200
     assert _login(client, school.phone).status_code == 401
     s = as_token(client, _login(client, school.phone, "newpassword1").json()["token"])
-    s.post("/api/auth/password/change", {"current_password": "nope", "new_password": "another-pass1"}, expect=401)
+    s.post("/api/auth/password/change", {"current_password": "nope", "new_password": "another-pass1"}, expect=400)
     s.post("/api/auth/password/change", {"current_password": "newpassword1", "new_password": "another-pass1"})
     assert _login(client, school.phone, "another-pass1").status_code == 200
     # a reset code is not a sign-in code

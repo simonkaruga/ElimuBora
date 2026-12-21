@@ -12,11 +12,23 @@ frontend/   React + TypeScript + Vite: staff web app and parent app in one PWA
 ### Option A: Docker (everything included)
 
 ```bash
-docker compose up --build
-docker compose exec backend python -m app.seed_demo   # optional demo school
+./deploy/setup.sh                # once: writes .env and app.env with random secrets
+docker compose up -d --build
 ```
 
-Open http://localhost:8088. Compose runs the API, a `worker` for background jobs, and PostgreSQL. The API connects as `elimubora_app`, a role that cannot bypass row-level security, and runs migrations as the table owner `elimubora`. Set `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` before using it for anything real. The app role is created only when the database volume is first initialised, so an existing volume needs `backend/deploy/init-app-role.sh` run once by hand.
+Open http://localhost:8088. This is the production set-up: debug is off, so sign-in codes are not shown on screen. To try it with the demo school, set `ELIMU_DEBUG=true` in `app.env`, run `docker compose up -d`, then `docker compose exec backend python -m app.seed_demo`.
+
+| Service | What it does |
+| --- | --- |
+| `db` | PostgreSQL 16 |
+| `migrate` | Brings the database up to date as its owner, then exits |
+| `backend` | The API. It connects as `elimubora_app`, a role under row-level security that cannot change the schema or the audit log, and it never sees the owner's password |
+| `worker` | Background jobs, billing, alerts. Finishes the job in hand before it stops |
+| `frontend` | nginx: the app, security headers, and the way in to the API |
+| `backup` | Nightly encrypted backups, each one restored to check it (see Backups) |
+| `https` | Optional: Caddy with automatic certificates |
+
+`elimubora_app` is created when the database volume is first made. On a volume from an earlier version run `deploy/init-app-role.sh` inside the `db` container once, with `APP_DB_PASSWORD` set, and put the password that volume was made with in `.env` as `POSTGRES_PASSWORD`: `setup.sh` writes new random ones, which an existing volume does not know.
 
 ### Option B: local development
 
@@ -25,7 +37,7 @@ Requires Python 3.12, Node 20+ and a local PostgreSQL.
 ```bash
 createdb elimubora
 cd backend
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 cp .env.example .env                       # optional: defaults work for local dev
 .venv/bin/python -m app.seed_demo          # optional demo school
 .venv/bin/uvicorn app.main:app --reload --port 8000   # applies migrations on start
@@ -51,8 +63,6 @@ cd backend
 .venv/bin/alembic revision --autogenerate -m "what changed"   # after editing models.py
 ```
 
-**Backups:** when the owner is not a superuser, plain `pg_dump` stops on row-level security. Use `pg_dump --enable-row-security elimubora`, which dumps every school, and test a restore.
-
 A database created by an earlier version (tables made on startup) is recognised and adopted as the baseline, with no data change.
 
 ### Demo logins (after `seed_demo`)
@@ -77,7 +87,9 @@ createdb elimubora_test
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-The 105 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money. Phase 4 tests cover learner PIN login and lockout, quiz marking (single, multi, true/false, short answers by value), the time limit with autosave, two simultaneous quiz starts, homework marking and the parent view, the parent assistant in English and Swahili (balance, M-Pesa prompt, choosing between children), WhatsApp webhook verification and signatures, inbound SMS, ask-the-data, early warnings, branches and the group view, subscription invoices, agent attribution and commission, and isolation between schools. Phase 5 tests check that the migrations match the models, that row-level security hides other schools' rows and refuses cross-school writes, that an SMS code never opens a staff account, two-step sign-in (including code replay and recovery codes), a school requiring it, password reset and change, login throttling, and background jobs (queued, run by the worker, failures recorded). The test database is built from the migrations. Phase 6 tests cover plan features switching on and off, the trial, part payments, credit, repeated and unmatched paybill payments, locking and unlocking, upgrades and deferred downgrades, reminders, and a school being unable to lift its own suspension. Phase 7 tests cover the timetable solver (no class, teacher or room in two places, limits kept, a full 22-class school filled), moving, swapping and locking lessons, who sees the published timetable, homework files both ways and who may open them, file checks, the question bank, randomised papers and their marking, and seeding the demo school from nothing. Phase 8 tests cover option blocks and joint lessons in the solver and by hand (a block always moves whole), learners seeing only the subject they chose, the cover list from absence to SMS, one M-Pesa payment counting once whichever of Safaricom's two messages arrives first, and bus check-in including late syncing and refusing to close a trip with a child on board.
+The 173 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callbacks), the exceptions queue, arrears-first allocation, voids and refunds with balanced books, statement import, parent OTP login and isolation, multi-school parents, USSD, attendance SMS, exam ranking, report cards, KEMIS checks, capitation, Excel import, tenant isolation and role permissions. Phase 3 tests also cover PAYE/NSSF/SHIF/housing-levy maths (2025 and 2026 rates), two-person approval of payroll, orders and vouchers, petty-cash limits, budget overspend, bank-statement import and reconciliation, closing and reopening a term, route fees on invoices, bus capacity, boarding, library fines, weighted-average stores and pocket money. Phase 4 tests cover learner PIN login and lockout, quiz marking (single, multi, true/false, short answers by value), the time limit with autosave, two simultaneous quiz starts, homework marking and the parent view, the parent assistant in English and Swahili (balance, M-Pesa prompt, choosing between children), WhatsApp webhook verification and signatures, inbound SMS, ask-the-data, early warnings, branches and the group view, subscription invoices, agent attribution and commission, and isolation between schools. Phase 5 tests check that the migrations match the models, that row-level security hides other schools' rows and refuses cross-school writes, that an SMS code never opens a staff account, two-step sign-in (including code replay and recovery codes), a school requiring it, password reset and change, login throttling, and background jobs (queued, run by the worker, failures recorded). The test database is built from the migrations. Phase 6 tests cover plan features switching on and off, the trial, part payments, credit, repeated and unmatched paybill payments, locking and unlocking, upgrades and deferred downgrades, reminders, and a school being unable to lift its own suspension. Phase 7 tests cover the timetable solver (no class, teacher or room in two places, limits kept, a full 22-class school filled), moving, swapping and locking lessons, who sees the published timetable, homework files both ways and who may open them, file checks, the question bank, randomised papers and their marking, and seeding the demo school from nothing. Phase 8 tests cover option blocks and joint lessons in the solver and by hand (a block always moves whole), learners seeing only the subject they chose, the cover list from absence to SMS, one M-Pesa payment counting once whichever of Safaricom's two messages arrives first, and bus check-in including late syncing and refusing to close a trip with a child on board. Phase 9 tests cover signing out everywhere, file space (including two uploads racing for the last of it), errors kept without personal data, the worker stopping cleanly, alerts about late backups, refusing unsafe settings, and what the restricted database role may not do. Review tests pin fixes from a full code review (taking over an account with a parent's phone, racing payments and voids, callbacks without their token, and more). Claude tests use a fake client: what is sent (no names, admission numbers or phones), Claude's answers mapped onto the school's own classes and checked, the daily limit, a school turning it off, and every feature falling back to its rules. Later tests cover admissions from the public form to an admitted learner (duplicates, flooding, privacy between schools), senior-school electives (rules, mark sheets, two learners racing for a subject's last place), discipline, the sick bay, exeat passes at the gate, visitors, leaving certificates, ID cards, fixed assets through purchase, depreciation and sale in the books, and expenses without an eTIMS invoice. Gap tests cover learner photos (checked by content, replaced not added, counted in file space, private to the school), the bus's position reaching parents only while the trip runs, salaries sent to phones once (a bursar cannot send, late, repeated and timed-out Safaricom answers, settling by hand, the books afterwards), and eTIMS invoices signed strictly in number order, held while KRA is down, with voids as credit notes.
+
+One test needs the API to run as its own database role, so it is skipped with a single local role. CI (`.github/workflows/ci.yml`) runs all of them as the restricted role, builds the frontend, and starts the Docker stack from nothing and checks it with `deploy/smoke.sh`.
 
 ## What is built
 
@@ -117,37 +129,81 @@ The 105 API tests cover invoicing, M-Pesa C2B and STK (including duplicate callb
 | Billing | New schools get a 30-day trial of every feature. After it, the plan decides what is on: a screen outside the plan says which plan has it, and its data is kept. The worker bills active learners once a term and texts the director when an invoice is issued, nearly due, overdue and locking. Schools pay by M-Pesa prompt or to ElimuBora's paybill with their school code or invoice number; payments clear the oldest invoice first, part payments count and any extra is credit. An upgrade starts at once and bills the difference; a downgrade waits for the next term if this one is already billed. 14 days after the due date staff accounts become read-only until it is paid. Parents, learners, M-Pesa callbacks, billing pages and the data export are never blocked |
 | Control | Roles (director, principal, deputy, bursar, teacher, staff, parent), per-school scoping on every query, audit log, full data export (ZIP of CSVs), multi-school switching, group view for directors |
 | Account security | Two-step sign-in for staff with any authenticator app (TOTP), 10 single-use recovery codes, codes cannot be replayed; a director can require it for directors, principals and bursars, who are then held on *My account* until they turn it on. Password change, and reset by SMS code, which also needs the authenticator code when two-step sign-in is on, so a SIM swap alone is not enough. Repeated wrong passwords lock that login for 15 minutes. Each session records how it signed in: an SMS code opens parent accounts only, a learner PIN only the learner app |
+| Sessions | *Sign out other devices* for staff, parents and learners; an admin can sign out a colleague whose phone is lost. A changed or reset password, or a new learner PIN, ends older sessions. Work saved offline waits until the same person signs in again |
+| File space | A limit per school by plan (0.5, 5 and 20 GB), or a figure agreed with one school. *Homework & quizzes* › *File space* shows what uses it and clears old handed-in work without touching marks |
+| Watching the service | Partner portal › *System*: settings that are not ready for real use, worker, backups, file space, and errors from the API, the worker and browsers. Repeats are counted on one entry, personal data is masked, people get a short code to quote, and new errors and late backups go to a webhook or by SMS |
+| Admissions | A public page per school (`/apply/<school>`) where parents apply without signing in and check progress with their reference and phone; an SMS reference; review, interview invitation, offer or decline by SMS; *Admit* creates the learner, guardian and next admission number in one step |
+| Senior school | Per grade: compulsory subjects, electives by pathway (STEM, Social Sciences, Arts and Sports Science) with optional group limits; the number of electives and a minimum from the learner's pathway; learners choose in their app while choices are open, or staff choose for them; mark sheets for an elective list only its learners |
+| Welfare & gate | Discipline and merits with points, actions and parent SMS (only the principal or director can suspend); repeat-incident list. Sick bay visits visible only to the nurse and leaders, parents told when a child goes home or to hospital (not why), outbreak warning when five learners share a complaint in two days. Exeat passes with a gate code, SMS to the parent when issued, out and back. Visitors' book |
+| Documents | Numbered leaving certificates (no fee information: certificates may not be held back over fees) and printable class ID cards |
+| Fixed assets & eTIMS | Asset register with tag, place and custodian; purchase, donation or opening balance into the books; monthly straight-line or reducing-balance depreciation; disposal with gain or loss. Supplier bills carry the supplier's eTIMS invoice number, and Expenses warns about bills without one (not deductible) and suppliers without a KRA PIN. Payroll exports an M-Pesa bulk payment file |
+| Gaps closed | Learner photos on the learner page and ID cards (shrunk on the phone before upload). The bus phone can share its location during a trip; parents see when the bus was last seen with a map link. The director or head teacher can send approved M-Pesa salaries straight to phones through Safaricom B2C (`SalaryPayment`); a timeout is never retried on its own but settled by hand against the statement. Fee invoices can be signed through KRA eTIMS (OSCU) from an outbox, in gapless number order, with voids sent as credit notes and the KRA invoice number shown on statements |
+| Claude (optional) | With `ELIMU_AI_API_KEY` set, Claude (`claude-opus-5-5`) understands *Ask the data* questions in English, Kiswahili or Sheng, drafts report-card comments and quiz questions for a teacher to check, and reads parent messages the assistant's keywords miss. It only chooses filters or one of the assistant's fixed answers; a guessed *pay* asks how much and never sends an M-Pesa prompt. A director can turn it off under Setup › School; each school has a daily limit (`ELIMU_AI_DAILY_CALLS`, 300) and use is counted per day. Without a key, or when Claude is unavailable, every feature uses its rules |
 | Platform | Alembic migrations; PostgreSQL row-level security on every table with a `tenant_id` as a second wall behind the application's own scoping (each request sets the school for its transaction); a background job queue in PostgreSQL (no Redis needed). Invoicing, fee reminders, bulk SMS and report cards for more than `ELIMU_INLINE_JOB_LIMIT` learners (400) are queued and run by the worker with retries, and the screen shows progress then the result |
 
 ## Not built yet
 
 These are from the master plan and are **not** in this codebase:
 
-- **Phase 3 gaps:** iTax/NSSF/SHA portal uploads are CSVs to upload by hand (no direct API filing); no bulk salary payment through M-Pesa B2C or bank APIs; no fixed-asset register or depreciation; transport has no live GPS.
-- **Phase 4 gaps:** the assistant and "ask the data" use rules, not a language model, so unusual wording gets the menu or a hint. WhatsApp replies are free text, so they only reach a parent inside Meta's 24-hour window (no approved templates yet). Agents are paid outside the system.
+- **Phase 3 gaps:** iTax/NSSF/SHA portal uploads are CSVs to upload by hand (no direct API filing); bank salaries are paid by uploading the bank file (no bank API).
+- **Phase 4 gaps:** without a Claude key, the assistant and "ask the data" use rules, so unusual wording gets the menu or a hint. WhatsApp replies are free text, so they only reach a parent inside Meta's 24-hour window (no approved templates yet). Agents are paid outside the system.
 - **Biometric devices** and photo-to-marks.
-- **LLM features:** report comments, payment suggestions, the parent assistant and "ask the data" are rule-based and work with no API key.
+- **Claude gaps:** payment suggestions are still rule-based; report cards generated in bulk get the rule-based draft (Claude drafts one card at a time when the teacher asks). The Claude features were tested against a fake client, not the live API.
 - **Native mobile app:** the frontend is an installable PWA that works offline. A React Native/Expo app with white-label branding is still to do.
-- **Phase 5 gaps:** row-level security covers the tables that carry `tenant_id`; their child rows (invoice lines, quiz questions and similar) are reached only through a protected parent, and `memberships`, assistant sessions and agent leads are scoped by the application alone. Sign-in, webhooks, the worker's job claim and the partner portal run before a school is known, so they are not under RLS. There is no QR code on the two-step set-up screen (the key is typed in, or tapped open on the phone); parents and learners have no second factor; there is no "sign out everywhere".
+- **Phase 5 gaps:** row-level security covers the tables that carry `tenant_id`; their child rows (invoice lines, quiz questions and similar) are reached only through a protected parent, and `memberships`, assistant sessions and agent leads are scoped by the application alone. Sign-in, webhooks, the worker's job claim and the partner portal run before a school is known, so they are not under RLS. There is no QR code on the two-step set-up screen (the key is typed in, or tapped open on the phone); parents and learners have no second factor.
 
-- **Phase 6 gaps:** the pricing table does not say which plan has homework and quizzes, insights, the parent assistant (placed in Core), HR and the library (placed in Complete); change `FEATURES` in `services/billing.py` to move them. Nothing stops someone signing up a second school for another trial. Invoices are not eTIMS tax invoices, and there is no refund of credit in the app.
+- **Phase 6 gaps:** the pricing table does not say which plan has homework and quizzes, insights, the parent assistant (placed in Core), HR and the library (placed in Complete); change `FEATURES` in `services/billing.py` to move them. Nothing stops someone signing up a second school for another trial. There is no refund of credit in the app.
 
-- **Phase 7 gaps:** the timetable is placed in Core by judgement (the pricing table does not mention it). The usual lessons a week leave out the pastoral programme and indigenous languages, and there are none for senior school. Homework files are stored in the database, so they are covered by its isolation and backups but make both bigger; there is no storage quota and no virus scan. The full export holds uploaded files too and can be large.
+- **Phase 7 gaps:** the timetable is placed in Core by judgement (the pricing table does not mention it). The usual lessons a week leave out the pastoral programme and indigenous languages, and there are none for senior school. Homework files are stored in the database, so they are covered by its isolation and backups but make both bigger; there is no virus scan. The full export holds uploaded files too and can be large.
 
-- **Phase 8 gaps:** classes in a block must keep the same lesson times. Learners' choices are entered by the school, not by learners, and are not checked against a group size or used to set class lists for marks. Approved leave reaches the cover list only when the staff record is linked to a login. Bus check-in is by name on a phone (no cards or GPS), messages go to the main parent only, and checks that sync more than an hour late are recorded but not texted. An SMS per child per trip costs money: the school chooses which ones to send.
+- **Later additions, gaps:** the M-Pesa bulk file's columns follow a common layout, so check it against your portal's template; admissions has no application fee.
+- **Gap fixes, limits:** B2C and eTIMS were tested in simulate mode only. B2C uses one set of credentials per server (`ELIMU_MPESA_B2C_SHORTCODE`, `_INITIATOR`, `_SECURITY_CREDENTIAL`, made on the Daraja portal), so on a shared server every school would pay from that shortcode: give each school its own server, or add per-school credentials first. M-Pesa pays whole shillings, so cents stay owed and go with *Record salaries paid*. eTIMS tax codes follow KRA's TIS specification v2.0 (A exempt, B 16%, C zero-rated, D non-VAT, E 8%), but the OSCU endpoint and field names come from integrators' write-ups of KRA's API guide: check them in KRA's sandbox before production. Items are not registered with KRA by the app (enter the classification code KRA gives for the school's fees), and the device key is kept in the school's settings. The bus location comes from the phone of whoever checks learners in, only while that screen is open, and is shown for 20 minutes after the last update.
+
+- **Phase 8 gaps:** classes in a block must keep the same lesson times. Approved leave reaches the cover list only when the staff record is linked to a login. Bus check-in is by name on a phone (no cards), messages go to the main parent only, and checks that sync more than an hour late are recorded but not texted. An SMS per child per trip costs money: the school chooses which ones to send.
+
+- **Phase 9 gaps:** everything runs on one server, so there is no failover, and a restore goes back to the last nightly backup (no point-in-time recovery). The off-site copy was tested against a folder, not a cloud account, and nothing deletes old off-site copies: set a lifecycle rule on the bucket. The `https` service was tested with a local certificate, not a public domain. No load test has been done. The partner portal asks for a two-step code only when that account has it on, which needs a staff role in some school to set up.
 
 ## Going to production
 
-1. Set `ELIMU_SECRET_KEY` to a long random value and `ELIMU_DEBUG=false`. The API refuses to start on the default key once debug is off.
-2. Database: connect the API and worker with a role that is not a superuser and has no BYPASSRLS (`ELIMU_DATABASE_URL`), and run migrations as the owner (`ELIMU_MIGRATE_DATABASE_URL`, with `ELIMU_DB_APP_ROLE` naming the app role so it is granted access to new tables). `/api/health` reports `row_level_security: enforced`; it says `bypassed` and the log warns when the API connects as a superuser. Run one or more `python -m app.worker` processes, or set `ELIMU_AUTO_MIGRATE=false` and run `python -m app.migrate` in your deploy step.
-3. Ask directors, principals and bursars to turn on two-step sign-in, then require it under *My account* › School rule. Staff signed in before this release sign in again once.
-4. Serve the API over HTTPS. Set `ELIMU_PUBLIC_BASE_URL` and a random `ELIMU_MPESA_CALLBACK_TOKEN` (Daraja callbacks are unsigned, so the token in the URL is the check).
+1. On the server run `./deploy/setup.sh`, then **copy `BACKUP_PASSPHRASE` from `.env` to a safe place elsewhere**: without it no backup can be opened. Fill in `app.env` (steps 4 to 7) and start with `docker compose up -d --build`. `docker compose exec backend python -m app.manage check` lists what is not ready. With debug off the API refuses to start on a default secret, a superuser database role, or unprotected payment and message callbacks.
+2. Without Docker: connect the API and worker as a role that is not a superuser and has no BYPASSRLS (`ELIMU_DATABASE_URL`), and run `python -m app.migrate` as the owner in your deploy step with `ELIMU_DB_APP_ROLE` naming that role; set `ELIMU_AUTO_MIGRATE=false` for the API.
+3. Staff whose phone has not been proved by an SMS code (a password set at sign-up or by a colleague) can use only the school it was set for; they prove it under *My account* › *Confirm your phone*, which two-step sign-in also needs. Ask directors, principals and bursars to turn on two-step sign-in, then require it under *My account* › School rule. Staff signed in before this release sign in again once.
+4. Serve it over HTTPS: point the domain at the server, set `SITE_ADDRESS` in `.env`, and run `docker compose --profile https up -d` (ports 80 and 443). With your own proxy, forward to `HTTP_PORT` and pass `X-Forwarded-Proto`. Set `ELIMU_PUBLIC_BASE_URL` and a random `ELIMU_MPESA_CALLBACK_TOKEN` (Daraja callbacks are unsigned, so the token in the URL is the check).
 5. M-Pesa: set `ELIMU_MPESA_ENV=production` plus the consumer key, secret and passkey; enter the school's paybill under School setup and press *Register callback URLs*. Load the paybill statement daily from Payments › Import statement as a safety net.
-6. SMS: `ELIMU_SMS_PROVIDER=africastalking` with `ELIMU_AT_USERNAME`, `ELIMU_AT_API_KEY` and an approved sender ID. Point the delivery-report URL at `/api/messages/delivery-report` and the USSD callback at `/api/ussd`.
+6. SMS: `ELIMU_SMS_PROVIDER=africastalking` with `ELIMU_AT_USERNAME`, `ELIMU_AT_API_KEY` and an approved sender ID. Point the delivery-report URL at `/api/messages/delivery-report?token=` and the USSD callback at `/api/ussd?token=`, each followed by `ELIMU_INBOUND_SMS_TOKEN` (requests without it are refused).
 7. Parent assistant: for WhatsApp set `ELIMU_WHATSAPP_TOKEN`, `ELIMU_WHATSAPP_PHONE_NUMBER_ID`, `ELIMU_WHATSAPP_APP_SECRET` (signatures are then required) and a random `ELIMU_WHATSAPP_VERIFY_TOKEN`, and register `/api/whatsapp/webhook` in Meta. For SMS, point Africa's Talking incoming messages at `/api/sms/inbound?token=` plus a random `ELIMU_INBOUND_SMS_TOKEN`.
-8. Partner portal: create the first ElimuBora admin as a `platform_users` row (role `admin`) for an existing user; set `ELIMU_PLATFORM_PAYBILL` and `ELIMU_PLATFORM_MPESA_PASSKEY` to ElimuBora's own, then press *Register paybill callbacks* under Payments. Keep a worker running: it issues the invoices. When phase 6 is applied to an existing database, schools below Complete get a 30-day trial and overdue invoices fall due that day, so no one is locked without notice.
+8. Partner portal: create the first ElimuBora admin with `docker compose exec backend python -m app.manage create-admin --phone 07… --name "…"`; set `ELIMU_PLATFORM_PAYBILL` and `ELIMU_PLATFORM_MPESA_PASSKEY` to ElimuBora's own, then press *Register paybill callbacks* under Payments. Keep a worker running: it issues the invoices. When phase 6 is applied to an existing database, schools below Complete get a 30-day trial and overdue invoices fall due that day, so no one is locked without notice.
 9. KEMIS: the export follows a reasonable column order and the format rules are per-school settings (`settings.kemis`). Check both against the Ministry's current upload template before relying on them.
-10. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
+10. Claude (optional): set `ELIMU_AI_API_KEY` to an Anthropic API key and, if wanted, `ELIMU_AI_MODEL` and `ELIMU_AI_DAILY_CALLS`. Results, class and subject names and parents' messages are then sent to Anthropic: mention it in each school's data processing agreement.
+11. Data protection: register with the ODPC, sign a DPA with each school and host in-region.
+12. Watching: set `ELIMU_ALERT_WEBHOOK_URL` or `ELIMU_ALERT_PHONES` and try it with `python -m app.manage test-alert`. Point an outside uptime monitor at `/api/health/all`: it answers 503 when the database, the worker or the backups have stopped.
+
+To upgrade: `docker compose exec backup backup now`, pull the new code, then `RELEASE=$(git rev-parse --short HEAD) docker compose up -d --build`.
+
+## Backups
+
+Every night at 02:00 Nairobi time (`BACKUP_HOUR`) the `backup` service dumps the whole database, uploaded files included, encrypts it with `BACKUP_PASSPHRASE`, restores it into a scratch database and compares the row count of every table. Only then does it count as good. It keeps 14 days, plus the first backup of each month for a year. A failed or late backup raises an alert.
+
+**Keep a copy off the server.** Set `BACKUP_REMOTE=offsite:bucket-name` in `.env` and the account in `rclone.env`, for example for S3-style storage:
+
+```
+RCLONE_CONFIG_OFFSITE_TYPE=s3
+RCLONE_CONFIG_OFFSITE_PROVIDER=Cloudflare
+RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID=…
+RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY=…
+RCLONE_CONFIG_OFFSITE_ENDPOINT=https://…
+```
+
+To restore (on a new server, first put the old `.env` and `app.env` back and start the stack):
+
+```bash
+docker compose exec backup backup fetch                # what is off-site; add a name to bring it back
+docker compose exec backup backup list
+docker compose exec backup backup restore elimubora-20261215-020000   # beside the live database
+docker compose stop backend worker backup
+docker compose run --rm --no-deps backup swap          # the old database is kept under another name
+docker compose up -d
+```
 
 ## Layout
 
@@ -159,6 +215,8 @@ backend/app/
   db.py              engine, sessions; sets the school for row-level security per transaction
   migrate.py         apply migrations (python -m app.migrate), grant the app role
   worker.py          background job worker (python -m app.worker)
+  seed_demo.py       demo school
+  manage.py          check the configuration, create the first admin, test alerts
   routers/           auth, setup, learners, finance, mpesa, parent, messages (+USSD),
                      attendance, academics, compliance (KEMIS, capitation, bills), dashboard, export,
                      hr, accounting, ops, lms (+ learner login), assistant (WhatsApp/SMS), insights
@@ -169,9 +227,9 @@ backend/app/
                      jobs (queue), throttle (login lockout),
                      billing (plans, trials, ElimuBora's invoices and payments)
 backend/migrations/  Alembic: 0001 baseline schema, 0002 phase 5 tables and RLS policies,
-                     0003 billing
-backend/deploy/      init-app-role.sh for the Docker database
-  seed_demo.py       demo school
+                     0003 billing, 0004 to 0006 phases 7 to 9
+deploy/              setup.sh (secrets), smoke.sh (check a running stack), init-app-role.sh, Caddyfile,
+                     backup/ (the backup service)
 backend/tests/       end-to-end API tests against PostgreSQL
 frontend/src/
   api.ts             fetch client, offline cache, write outbox

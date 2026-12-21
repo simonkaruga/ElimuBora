@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Json, papi, PLATFORM_KEY } from "../api";
-import { Alert, Badge, Card, Empty, Field, Loading, Modal, Stat, Status, Tabs, toast, useAction, useForm } from "../components/ui";
-import { date, kes } from "../format";
+import { Alert, Badge, Card, Empty, Field, Loading, Meter, Modal, Stat, Status, Tabs, toast, useAction, useForm } from "../components/ui";
+import { date, dateTime, fileSize, kes } from "../format";
 
 /** ElimuBora's partner portal: platform admins bill schools and manage agents; agents track leads and commission. */
 export default function Platform() {
@@ -29,11 +29,15 @@ export default function Platform() {
 function PlatformLogin({ onIn }: { onIn: (r: Json) => void }) {
   const [identifier, setId] = useState("");
   const [password, setPw] = useState("");
+  const [code, setCode] = useState<string | null>(null); // a string once two-step sign-in asks for it
   const [err, setErr] = useState<string | null>(null);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    setErr(null);
     try {
-      onIn(await papi("/login", { body: { identifier, password } }));
+      const r = await papi("/login", { body: { identifier, password, code } });
+      if (r.mfa_required) setCode("");
+      else onIn(r);
     } catch (ex) {
       setErr((ex as Error).message);
     }
@@ -47,6 +51,7 @@ function PlatformLogin({ onIn }: { onIn: (r: Json) => void }) {
         <form className="form" onSubmit={submit}>
           <Field label="Phone or email"><input autoFocus value={identifier} onChange={(e) => setId(e.target.value)} required /></Field>
           <Field label="Password"><input type="password" value={password} onChange={(e) => setPw(e.target.value)} required /></Field>
+          {code !== null && <Field label="Code from your authenticator app"><input autoFocus autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} required /></Field>}
           <button className="btn primary lg">Sign in</button>
         </form>
       </div>
@@ -63,19 +68,20 @@ function usePapi<T = Json>(path: string) {
 
 // ------------------------------------------------------------------ admin
 
-type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions";
+type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions" | "system";
 
 function Admin() {
   const [tab, setTab] = useState<ATab>("overview");
   return (
     <div className="stack">
-      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"], ["system", "System"]]} />
       {tab === "overview" && <Overview />}
       {tab === "schools" && <Schools />}
       {tab === "invoices" && <Invoices />}
       {tab === "payments" && <Payments />}
       {tab === "agents" && <Agents />}
       {tab === "commissions" && <Commissions />}
+      {tab === "system" && <System />}
     </div>
   );
 }
@@ -111,6 +117,12 @@ function Schools() {
     if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return toast("Use the form YYYY-MM-DD", true);
     patch(s.id, { trial_ends_on: d || null });
   };
+  const space = (s: Json) => {
+    const d = prompt(`${s.name}: file space in MB. Leave blank to use the plan's figure.`, s.storage_limit_mb ?? "");
+    if (d === null) return;
+    if (d.trim() && !/^\d+$/.test(d.trim())) return toast("Enter a whole number of MB", true);
+    patch(s.id, { storage_limit_mb: d.trim() ? Number(d) : null });
+  };
   return (
     <Card pad={false} title={data ? `${data.length} schools` : "Schools"}>
       {!data ? <Loading /> : <div className="table-wrap"><table>
@@ -124,7 +136,8 @@ function Schools() {
             <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 118 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select>{s.pending_plan && <div className="muted small">{s.pending_plan} next term</div>}</td>
             <td><Status s={s.billing_status} />{s.trial_ends_on && <div className="muted small">to {date(s.trial_ends_on)}</div>}
               <button className="btn sm ghost" onClick={() => trial(s)}>{s.trial_ends_on ? "Change trial" : "Give a trial"}</button></td>
-            <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 118 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select></td>
+            <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 118 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select>
+              <button className="btn sm ghost" onClick={() => space(s)}>{s.storage_limit_mb !== null ? `${s.storage_limit_mb.toLocaleString()} MB files` : "File space"}</button></td>
           </tr>))}</tbody></table></div>}
     </Card>
   );
@@ -244,6 +257,70 @@ function Commissions() {
               <td className="num">{c.status === "due" && <button className="btn sm" onClick={() => pay(c)}>Mark paid</button>}</td></tr>
           ))}</tbody></table>
       )}
+    </Card>
+  );
+}
+
+/** Is the service itself healthy: what needs fixing, the worker, backups, errors, file space. */
+function System() {
+  const { data, reload } = usePapi("/system");
+  if (!data) return <Loading />;
+  const w = data.worker, b = data.backups;
+  const said: Record<string, string> = { ok: "Working", late: "Late", never: "Never ran", failed: "Last one failed", off: "Not set up" };
+  const tone = (s: string) => (s === "ok" ? "good" : s === "off" ? "warn" : "bad");
+  return (
+    <div className="stack">
+      {data.must_fix.map((m: string) => <Alert key={m} tone="error">{m}</Alert>)}
+      {data.debug && <Alert tone="error">Debug mode is on: sign-in codes are shown on screen. Set ELIMU_DEBUG=false before real use.</Alert>}
+      {data.warnings.length > 0 && <Alert tone="warn"><strong>Before real use, check:</strong><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{data.warnings.map((m: string) => <li key={m}>{m}</li>)}</ul></Alert>}
+      <div className="grid g4">
+        <Stat k="Backups" v={said[b.state]} s={b.last_ok_at ? `last good one ${dateTime(b.last_ok_at)}` : "no good one yet"} tone={tone(b.state)} />
+        <Stat k="Background worker" v={said[w.state]} s={`${w.jobs_waiting} waiting · ${w.jobs_failed_7d} failed this week`} tone={tone(w.state)} />
+        <Stat k="Open errors" v={data.errors_open} tone={data.errors_open ? "warn" : "good"} />
+        <Stat k="Database" v={fileSize(data.database_bytes)} s={data.release ? `version ${data.release}` : undefined} />
+      </div>
+      <Errors onChange={reload} />
+      <div className="grid g2" style={{ alignItems: "start" }}>
+        <Card pad={false} title="Recent backups">{!b.recent.length ? <Empty>No backups yet. The backup service in docker-compose.yml makes one every night.</Empty> : (
+          <div className="table-wrap"><table><thead><tr><th>Started</th><th>Result</th><th className="num">Size</th></tr></thead>
+            <tbody>{b.recent.map((r: Json) => (
+              <tr key={r.id}><td>{dateTime(r.started_at)}</td>
+                <td>{r.status === "ok" ? <Badge tone="green">good</Badge> : r.status === "running" ? <Badge tone="blue">running</Badge> : <Badge tone="red">failed</Badge>}
+                  <div className="muted small">{r.error || [r.verified && "test restore passed", r.offsite ? "copied off-site" : "on this server only"].filter(Boolean).join(" · ")}</div></td>
+                <td className="num">{r.size_bytes ? fileSize(r.size_bytes) : "—"}</td></tr>))}</tbody></table></div>)}</Card>
+        <Card pad={false} title="File space by school">{!data.storage.length ? <Empty>No school has uploaded files yet.</Empty> : (
+          <div className="table-wrap"><table><tbody>{data.storage.map((s: Json) => (
+            <tr key={s.id}><td><strong>{s.name}</strong>{s.custom && <span className="muted small"> agreed limit</span>}<Meter pct={s.pct} tone={s.pct >= 80 ? "amber" : undefined} /></td>
+              <td className="num">{fileSize(s.used_bytes)}<div className="muted small">of {fileSize(s.limit_bytes)}</div></td></tr>))}</tbody></table></div>)}</Card>
+      </div>
+    </div>
+  );
+}
+
+function Errors({ onChange }: { onChange: () => void }) {
+  const [fixed, setFixed] = useState(false);
+  const { data, reload } = usePapi<Json[]>(`/errors?resolved=${fixed}`);
+  const [open, setOpen] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  return (
+    <Card pad={false} title="Errors" actions={<button className="btn sm" onClick={() => setFixed(!fixed)}>{fixed ? "Show open" : "Show dealt with"}</button>}>
+      {!data ? <Loading /> : !data.length ? <Empty>{fixed ? "None dealt with yet." : "No open errors."}</Empty> : (
+        <div className="table-wrap"><table><thead><tr><th>Code</th><th>What and where</th><th>Last school</th><th className="num">Times</th><th>Last seen</th></tr></thead>
+          <tbody>{data.map((e) => (
+            <tr key={e.id} className="click" onClick={() => setOpen(e)}>
+              <td><code>{e.code}</code><div className="muted small">{e.source}</div></td>
+              <td><strong>{e.kind}</strong> {e.message}<div className="muted small">{e.place}</div></td>
+              <td>{e.school || "—"}</td><td className="num">{e.count}</td><td>{dateTime(e.last_seen)}</td>
+            </tr>))}</tbody></table></div>)}
+      {open && (
+        <Modal wide title={`${open.kind} · ${open.code}`} onClose={() => setOpen(null)} footer={!open.resolved_at && (
+          <button className="btn primary" disabled={busy} onClick={() => run(() => papi(`/errors/${open.id}/resolve`, { method: "POST" }), "Marked as dealt with").then((r) => { if (r) { setOpen(null); reload(); onChange(); } })}>Mark as dealt with</button>)}>
+          <div className="stack">
+            <div>{open.message}</div>
+            <div className="muted small">{open.place} · {open.count} time(s), first {dateTime(open.first_seen)}{open.release && ` · version ${open.release}`}. If it happens again it opens again and sends a new alert.</div>
+            {open.trace && <pre className="trace">{open.trace}</pre>}
+          </div>
+        </Modal>)}
     </Card>
   );
 }

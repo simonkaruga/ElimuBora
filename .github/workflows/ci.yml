@@ -1,0 +1,52 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:  # the same two roles as in production: the owner migrates, the API gets a plain role
+      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora_app:ci-app@127.0.0.1:5432/elimubora
+      ELIMU_MIGRATE_DATABASE_URL: postgresql+psycopg://elimubora:ci@127.0.0.1:5432/elimubora
+      ELIMU_DB_APP_ROLE: elimubora_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/requirements*.txt }
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pyflakes app tests
+        working-directory: backend
+      - name: Database
+        run: |
+          docker run -d --name db -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_DB=elimubora -e POSTGRES_USER=elimubora -e POSTGRES_PASSWORD=ci -e APP_DB_PASSWORD=ci-app \
+            -v "$PWD/deploy/init-app-role.sh:/docker-entrypoint-initdb.d/10.sh:ro" postgres:16-alpine
+          for _ in $(seq 60); do docker exec db pg_isready -qh 127.0.0.1 -U elimubora && exit 0; sleep 1; done; exit 1
+      - run: python -m pytest -q
+        working-directory: backend
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run build  # type-checks first
+
+  stack:  # the production set-up, started from nothing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck deploy/*.sh deploy/backup/backup.sh
+      - run: ./deploy/setup.sh
+      - run: docker compose up -d --build
+        env: { RELEASE: "${{ github.sha }}" }
+      - run: ./deploy/smoke.sh

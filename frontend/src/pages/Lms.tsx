@@ -3,11 +3,11 @@ import { api, Json } from "../api";
 import { ACADEMIC, can, useAuth } from "../auth";
 import { Files, PickFiles, upload, UploadButton } from "../components/Files";
 import { Bank, BankPicker, blankQ, Q, QuestionEditor, toApi, toForm } from "../components/Questions";
-import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Stat, Tabs, toast, useAction, useApi, useForm } from "../components/ui";
-import { date, dateTime, today } from "../format";
+import { Alert, Badge, Card, Empty, Field, Loading, Meter, Modal, Page, Stat, Tabs, toast, useAction, useApi, useForm } from "../components/ui";
+import { date, dateTime, fileSize, today } from "../format";
 import { allStreams, Grade, useLookups } from "../lookups";
 
-type Tab = "homework" | "quizzes" | "bank" | "notes" | "logins";
+type Tab = "homework" | "quizzes" | "bank" | "notes" | "logins" | "space";
 
 /** Grade / stream / subject picker used by every LMS form. */
 function Scope({ grades, f, set }: { grades: Grade[]; f: Json; set: (k: string, v: Json) => void }) {
@@ -48,13 +48,56 @@ export default function Lms() {
   return (
     <Page title="Learning" sub="Homework, online quizzes and notes for learners; parents see them too"
       actions={<select value={grade} onChange={(e) => setGrade(e.target.value)}><option value="">All grades</option>{lk.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>}>
-      <Tabs value={tab} onChange={setTab} tabs={[["homework", "Homework"], ["quizzes", "Quizzes"], ["bank", "Question bank"], ["notes", "Notes & files"], ["logins", "Learner logins"]]} />
+      <Tabs value={tab} onChange={setTab} tabs={[["homework", "Homework"], ["quizzes", "Quizzes"], ["bank", "Question bank"], ["notes", "Notes & files"], ["logins", "Learner logins"], ["space", "File space"]]} />
       {tab === "homework" && <Homework grades={lk.grades} grade={grade} />}
       {tab === "quizzes" && <Quizzes grades={lk.grades} grade={grade} />}
       {tab === "bank" && <Bank grade={grade} canEdit={can(me, ...ACADEMIC)} />}
       {tab === "notes" && <Notes grades={lk.grades} grade={grade} />}
       {tab === "logins" && <Logins grades={lk.grades} />}
+      {tab === "space" && <FileSpace />}
     </Page>
+  );
+}
+
+// ------------------------------------------------------------------ file space
+
+const monthsAgo = (n: number) => {
+  const d = new Date();
+  d.setMonth(d.getMonth() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+function FileSpace() {
+  const [before, setBefore] = useState(monthsAgo(6));
+  const { data, error, reload } = useApi(`/lms/storage?before=${before}`, [before]);
+  const { busy, run } = useAction();
+  if (!data) return <Loading error={error} />;
+  const kinds: [string, string][] = [["handed_in", "Work handed in by learners"], ["homework", "Attached to homework"], ["notes", "Notes and shared files"]];
+  return (
+    <div className="grid g2" style={{ alignItems: "start" }}>
+      <Card title={`${fileSize(data.used_bytes)} of ${fileSize(data.limit_bytes)} used`}>
+        <div className="stack">
+          <Meter pct={data.pct} tone={data.pct >= 80 ? "amber" : undefined} />
+          {data.pct >= 80 && <Alert tone={data.pct >= 95 ? "error" : "warn"}>{data.pct >= 100 ? "File space is full: new files are refused until some is cleared." : "File space is nearly full."} Clear old work, delete notes you no longer need, or ask ElimuBora for more.</Alert>}
+          <table><tbody>{kinds.map(([k, l]) => (
+            <tr key={k}><td>{l}</td><td className="num">{data.by_kind[k]?.files || 0} files</td><td className="num">{fileSize(data.by_kind[k]?.bytes || 0)}</td></tr>))}</tbody></table>
+          {data.largest.length > 0 && <details><summary className="small">Largest files</summary>
+            <table><tbody>{data.largest.map((f: Json) => (
+              <tr key={f.id}><td style={{ overflowWrap: "anywhere" }}>{f.name}<div className="muted small">{f.shared ? "shared by staff" : "handed in by a learner"} · {date(f.created_at)}</div></td><td className="num">{fileSize(f.size)}</td></tr>))}</tbody></table></details>}
+        </div>
+      </Card>
+      <Card title="Clear old work">
+        <div className="stack">
+          <p className="muted" style={{ margin: 0 }}>Delete the files learners handed in for marked homework due before a day. Work still waiting for a mark is kept for a year. Marks, comments and written answers stay, and so does everything teachers shared.</p>
+          <Field label="Homework due before"><input type="date" value={before} max={monthsAgo(1)} onChange={(e) => e.target.value && setBefore(e.target.value)} /></Field>
+          <div>{data.old.before !== before ? "Counting…" : data.old.files ? <>This deletes <strong>{data.old.files} file(s)</strong> and frees <strong>{fileSize(data.old.bytes)}</strong>.</> : "There is nothing that old to clear."}</div>
+          {data.can_clear ? (
+            <button className="btn danger" style={{ alignSelf: "flex-start" }} disabled={busy || !data.old.files || data.old.before !== before} onClick={() => confirm(`Delete ${data.old.files} handed-in file(s) for good? This cannot be undone.`) &&
+              run(() => api("/lms/storage/clear", { body: { before } }), (r: Json) => `${r.files} file(s) deleted`).then(reload)}>Delete these files</button>
+          ) : <p className="muted small" style={{ margin: 0 }}>A director or principal can do this.</p>}
+        </div>
+      </Card>
+    </div>
   );
 }
 

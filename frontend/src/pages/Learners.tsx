@@ -1,3 +1,4 @@
+import { IdCards } from "../components/Documents";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, Json } from "../api";
@@ -16,13 +17,16 @@ export default function Learners() {
   const [page, setPage] = useState(0);
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [cards, setCards] = useState(false);
   const params = new URLSearchParams({ q, status, limit: "50", offset: String(page * 50) });
   if (grade) params.set("grade_id", grade);
   const { data, error, reload } = useApi(`/learners?${params}`);
   const canEdit = can(me, "director", "principal", "bursar", "deputy", "staff");
+  if (cards) return <IdCards gradeId={grade} onClose={() => setCards(false)} />;
   return (
     <Page title="Learners" sub="Search by name, admission number, UPI or a parent's phone"
       actions={canEdit && <>
+        <button className="btn" onClick={() => setCards(true)}>Print ID cards{grade ? "" : " (all)"}</button>
         <button className="btn" onClick={() => setImporting(true)}>Import from Excel</button>
         <button className="btn primary" onClick={() => setAdding(true)}>Admit learner</button>
       </>}>

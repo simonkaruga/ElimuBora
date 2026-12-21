@@ -1,3 +1,4 @@
+from app.config import get_settings
 from tests.conftest import School
 
 
@@ -46,8 +47,8 @@ def test_ussd_balance(client, school):
     school.fee_structure()
     school.learner("U1", first="Neema", guardian_phone="0788000777")
     school.post("/api/finance/invoices/generate", {"term_id": school.term()["id"]})
-    r = client.post("/api/ussd", data={"phoneNumber": "+254788000777", "text": "1", "sessionId": "x",
-                                       "serviceCode": "*384#"})
+    r = client.post(f"/api/ussd?token={get_settings().inbound_sms_token}",
+                    data={"phoneNumber": "+254788000777", "text": "1", "sessionId": "x", "serviceCode": "*384#"})
     assert r.text.startswith("END") and "Neema" in r.text and "KES 12,000" in r.text
 
 

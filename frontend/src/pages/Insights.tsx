@@ -25,6 +25,7 @@ const EXAMPLES = [
   "Attendance below 80%",
   "Top girls in English",
   "Wanafunzi wenye deni zaidi ya 5000",
+  "Day scholars in Grade 8 who are struggling in science",
 ];
 
 export function LearnerTable({ rows, subject }: { rows: Json[]; subject?: boolean }) {
@@ -63,7 +64,7 @@ function Ask() {
         </div>
       </Card>
       {res && (
-        <Card pad={false} title={<>{res.count} learner{res.count === 1 ? "" : "s"} <span className="muted small" style={{ fontWeight: 400 }}>· {res.understood.join(" · ")}</span></>}
+        <Card pad={false} title={<>{res.count} learner{res.count === 1 ? "" : "s"} <span className="muted small" style={{ fontWeight: 400 }}>· {res.understood.join(" · ")}{res.by === "claude" && " · understood by Claude, check the filters"}</span></>}
           actions={res.total_balance_cents > 0 && <span className="muted small">Owing in total <strong className="owe">{kes(res.total_balance_cents)}</strong></span>}>
           {res.count === 0 ? <Empty>No learners match.</Empty> : <LearnerTable rows={res.learners} subject={!!res.filters.subject_id} />}
         </Card>

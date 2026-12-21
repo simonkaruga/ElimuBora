@@ -10,8 +10,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
-from ..models import LeaveRequest, LeaveType, PayrollRun, Payslip, StaffPayItem, StaffProfile, User
-from ..services import ledger, payroll
+from ..config import get_settings
+from ..models import (LeaveRequest, LeaveType, PayrollRun, Payslip, SalaryPayout, StaffPayItem, StaffProfile,
+                      User)
+from ..services import ledger, payouts, payroll
 from ..util import audit, normalize_phone, now
 
 router = APIRouter(prefix="/api/hr", tags=["hr"])
@@ -409,7 +411,7 @@ def get_run(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
 
 @router.post("/payroll/runs/{run_id}/recalculate")
 def recalculate(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
-    run = ctx.get(PayrollRun, run_id)
+    run = ctx.get(PayrollRun, run_id, lock=True)
     if run.status != "draft":
         raise HTTPException(409, "Only a draft payroll can be recalculated")
     warnings = _compute_slips(ctx, run)
@@ -419,7 +421,7 @@ def recalculate(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
 
 @router.delete("/payroll/runs/{run_id}")
 def delete_run(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
-    run = ctx.get(PayrollRun, run_id)
+    run = ctx.get(PayrollRun, run_id, lock=True)
     if run.status != "draft":
         raise HTTPException(409, "An approved payroll cannot be deleted")
     ctx.db.delete(run)
@@ -435,7 +437,7 @@ def _period_end(period: date) -> date:
 @router.post("/payroll/runs/{run_id}/approve")
 def approve_run(run_id: int, ctx: Ctx = Depends(require(*ADMIN))):
     """Locks the payroll and posts it: Dr salaries and employer costs; Cr each statutory body and net pay."""
-    run = ctx.get(PayrollRun, run_id)
+    run = ctx.get(PayrollRun, run_id, lock=True)
     if run.status != "draft":
         raise HTTPException(409, f"This payroll is already {run.status}")
     if not run.payslips:
@@ -471,22 +473,76 @@ class PayIn(BaseModel):
 
 @router.post("/payroll/runs/{run_id}/pay")
 def pay_run(run_id: int, body: PayIn, ctx: Ctx = Depends(require(*FINANCE))):
-    run = ctx.get(PayrollRun, run_id)
+    run = ctx.get(PayrollRun, run_id, lock=True)
     if run.status != "approved":
         raise HTTPException(409, "Approve the payroll before paying it")
-    net = run_out(run)["totals"]["net_cents"]
+    to_phones, waiting = payouts.paid_total(ctx.db, run.id)
+    if waiting:
+        raise HTTPException(409, f"{waiting} salary payment(s) to phones are still waiting for Safaricom's answer. "
+                                 "Settle them under M-Pesa salaries first.")
+    net = run_out(run)["totals"]["net_cents"] - to_phones  # what M-Pesa already paid is already in the books
     try:
-        ledger.ensure_cash(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method], net)
-        ledger.post(ctx.db, ctx.tenant_id, body.paid_on or date.today(),
-                    f"Salaries paid {run.period:%B %Y} {body.reference or ''}".strip(), "payroll_pay", run.id,
-                    [(ledger.account(ctx.db, ctx.tenant_id, "2150"), net, 0),
-                     (ledger.account(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method]), 0, net)])
+        if net > 0:
+            ledger.ensure_cash(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method], net)
+            ledger.post(ctx.db, ctx.tenant_id, body.paid_on or date.today(),
+                        f"Salaries paid {run.period:%B %Y} {body.reference or ''}".strip(), "payroll_pay", run.id,
+                        [(ledger.account(ctx.db, ctx.tenant_id, "2150"), net, 0),
+                         (ledger.account(ctx.db, ctx.tenant_id, ledger.PAY_ACCOUNT[body.method]), 0, net)])
     except ValueError as exc:
         _err(exc)
     run.status, run.paid_at = "paid", now()
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "payroll.paid", "payroll_run", run.id, net=net, method=body.method)
     ctx.db.commit()
     return run_out(run)
+
+
+# ================================================================== salaries to phones (M-Pesa B2C)
+
+@router.get("/payroll/runs/{run_id}/mpesa-payouts")
+def list_payouts(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
+    run = ctx.get(PayrollRun, run_id)
+    rows = ctx.db.scalars(select(SalaryPayout).where(SalaryPayout.run_id == run.id).order_by(SalaryPayout.id)).all()
+    names = {p.id: p.staff.full_name for p in run.payslips}
+    due = [p for p in run.payslips if p.staff.pay_method == "mpesa"]
+    return {"available": payouts.available(), "simulated": get_settings().mpesa_env == "simulate",
+            "can_send": ctx.role in ADMIN, "mpesa_staff": len(due),
+            "mpesa_net_cents": sum(p.net_cents // 100 * 100 for p in due),
+            "payouts": [{**payouts.payout_out(p), "name": names.get(p.payslip_id)} for p in rows]}
+
+
+@router.post("/payroll/runs/{run_id}/mpesa-payouts")
+def send_payouts(run_id: int, ctx: Ctx = Depends(require(*ADMIN))):
+    """Send the approved salaries of staff paid by M-Pesa to their phones. Only the director or principal: the
+    phone numbers can be edited by the bursar, so the person who sends is not the one who could change them."""
+    run = ctx.get(PayrollRun, run_id)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "payroll.b2c_started", "payroll_run", run.id)
+    ctx.db.commit()
+    try:
+        out = payouts.send_run(ctx.db, run, ctx.user.id)
+    except payouts.PayoutError as exc:
+        raise HTTPException(409, str(exc))
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "payroll.b2c_sent", "payroll_run", run.id, sent=out["sent"],
+          failed=len(out["failed"]))
+    ctx.db.commit()
+    return {**out, **list_payouts(run_id, ctx)}
+
+
+class ResolveIn(BaseModel):
+    outcome: str = Field(pattern="^(paid|failed)$")
+    receipt: str | None = Field(None, max_length=30)
+
+
+@router.post("/mpesa-payouts/{payout_id}/resolve")
+def resolve_payout(payout_id: int, body: ResolveIn, ctx: Ctx = Depends(require(*ADMIN))):
+    p = ctx.get(SalaryPayout, payout_id, lock=True)
+    try:
+        payouts.resolve(ctx.db, p, body.outcome, (body.receipt or "").strip().upper() or None)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "payroll.b2c_resolved", "salary_payout", p.id, outcome=body.outcome,
+          receipt=body.receipt)
+    ctx.db.commit()
+    return payouts.payout_out(p)
 
 
 REMIT = {"paye": ("2100", ("paye_cents",), "KRA PAYE"),
@@ -503,7 +559,7 @@ class RemitIn(PayIn):
 @router.post("/payroll/runs/{run_id}/remit")
 def remit(run_id: int, body: RemitIn, ctx: Ctx = Depends(require(*FINANCE))):
     """Record paying a statutory body (due by the 9th of the next month)."""
-    run = ctx.get(PayrollRun, run_id)
+    run = ctx.get(PayrollRun, run_id, lock=True)
     if run.status == "draft":
         raise HTTPException(409, "Approve the payroll first")
     if body.kind in (run.remittances or {}):
@@ -562,6 +618,10 @@ EXPORTS = {
     "shif": (["Payroll no", "Name", "ID number", "SHIF no", "Gross pay", "SHIF"],
              lambda p: [p.staff.staff_no, p.staff.full_name, p.staff.id_number, p.staff.shif_no,
                         p.gross_cents / 100, p.shif_cents / 100]),
+    # for the M-Pesa business portal's bulk payment upload; staff paid by bank or cash are left out
+    "mpesa": (["Phone", "Amount", "Name", "Reference"],
+              lambda p: [normalize_phone(p.staff.mpesa_phone or p.staff.phone or ""), round(p.net_cents / 100),
+                         p.staff.full_name, f"Salary {p.run.period:%b %Y}"] if p.staff.pay_method == "mpesa" else None),
     "ahl": (["ID number", "Name", "KRA PIN", "Gross pay", "Employee levy", "Employer levy"],
             lambda p: [p.staff.id_number, p.staff.full_name, p.staff.kra_pin, p.gross_cents / 100,
                        p.ahl_cents / 100, p.employer_ahl_cents / 100]),
@@ -578,6 +638,7 @@ def export_run(run_id: int, kind: str, ctx: Ctx = Depends(require(*FINANCE))):
     w = csv.writer(buf)
     w.writerow(head)
     for p in sorted(run.payslips, key=lambda p: p.staff.full_name):
-        w.writerow(row(p))
+        if (r := row(p)) is not None:
+            w.writerow(r)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={
         "Content-Disposition": f"attachment; filename={kind}-{run.period:%Y-%m}.csv"})

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..models import (AssistantLog, AssistantSession, AttendanceRecord, Guardian, Learner, LearnerGuardian, Payment,
                       ReportCard, Tenant, Term, WalletTxn)
 from ..util import kes, normalize_phone, now
-from . import balances, billing, mpesa
+from . import ai, balances, billing, mpesa
 
 SW_WORDS = {"habari", "salio", "deni", "karo", "lipa", "nilipe", "risiti", "matokeo", "mtoto", "watoto", "shule",
             "muhula", "lini", "ngapi", "nadaiwa", "naomba", "asante", "mahudhurio", "kazi", "ya", "nyumbani",
@@ -163,7 +163,12 @@ def reply(db: Session, phone_raw: str, text: str, channel: str = "whatsapp", sim
         return _log(db, sess, phone, channel, text, out)
 
     state = dict(sess.state or {})
-    intent = detect_intent(text)
+    intent, guessed = detect_intent(text), False
+    if intent == "help" and len(text) > 3 and not re.fullmatch(r"[\d\s]+|(?i:help|menu|msaada|hi|hello|habari)", text):
+        # the keywords found nothing: ask Claude which of the fixed answers fits (it never writes the reply)
+        school = next((t for l, t in kids if l.id == sess.learner_id), kids[0][1])
+        if billing.allows(school, "assistant") and (got := ai.parent_intent(db, school, text)):
+            intent, guessed = got, got != "help"
     # waiting for a child choice
     if state.get("awaiting") == "child" and re.fullmatch(r"\d{1,2}", text) and 1 <= int(text) <= len(kids):
         l, t = kids[int(text) - 1]
@@ -221,7 +226,7 @@ def reply(db: Session, phone_raw: str, text: str, channel: str = "whatsapp", sim
         else:
             msg = say("cleared", **common)
     elif intent == "pay":
-        amount = parse_amount(text)
+        amount = None if guessed else parse_amount(text)  # a guessed "pay" asks how much; it never sends a prompt
         if amount is None:
             if bal <= 0:
                 msg = say("cleared", **common) if bal == 0 else say("credit", amt=kes(-bal), **common)

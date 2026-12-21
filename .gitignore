@@ -13,3 +13,7 @@ frontend/dist/
 # Local tooling
 .playwright-mcp/
 .env
+
+# Server settings and secrets (deploy/setup.sh writes them)
+app.env
+rclone.env

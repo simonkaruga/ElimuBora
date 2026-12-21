@@ -24,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -57,6 +58,7 @@ class Tenant(Base):
     plan: Mapped[str] = mapped_column(String(20), default="core")
     trial_ends_on: Mapped[date | None] = mapped_column(Date)  # every Complete feature, unbilled, until this day
     pending_plan: Mapped[str | None] = mapped_column(String(20))  # a downgrade waiting for the next term
+    storage_limit_mb: Mapped[int | None] = mapped_column(Integer)  # file space agreed with this school; else its plan's
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -75,7 +77,12 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(20), unique=True)
     email: Mapped[str | None] = mapped_column(String(200), unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(200))
+    # Set while nobody has proved, with an SMS code, that whoever chose the password holds this phone (a new school's
+    # sign-up, a colleague added by an admin). Such a password opens staff roles in that one school and nothing else.
+    password_tenant_id: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # every sign-in token carries this number; raising it signs the person out on every device
+    session_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     memberships: Mapped[list[Membership]] = relationship(back_populates="user")
 
@@ -370,7 +377,7 @@ class Payment(Base):
     __table_args__ = (
         # Idempotency: one row per provider transaction (M-Pesa TransID, bank ref, cheque no).
         Index("uq_payment_ref", "tenant_id", "method", "reference", unique=True,
-              postgresql_where="reference IS NOT NULL"),
+              postgresql_where="reference IS NOT NULL AND status <> 'voided'"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = tenant_fk()
@@ -512,6 +519,7 @@ class Message(Base):
     provider_ref: Mapped[str | None] = mapped_column(String(120), index=True)
     error: Mapped[str | None] = mapped_column(String(300))
     learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="SET NULL"))
+    job_id: Mapped[int | None] = mapped_column(Integer, index=True)  # the background job that sent it
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
@@ -886,6 +894,8 @@ class SupplierBill(Base):
     supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"))
     po_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_orders.id"))
     supplier_ref: Mapped[str | None] = mapped_column(String(60))
+    # the supplier's KRA eTIMS invoice number: without one the expense is not tax-deductible (from 2026)
+    etims_invoice_no: Mapped[str | None] = mapped_column(String(60))
     description: Mapped[str] = mapped_column(String(300))
     account_code: Mapped[str] = mapped_column(String(20))
     vote_head_id: Mapped[int | None] = mapped_column(ForeignKey("vote_heads.id"))
@@ -1379,6 +1389,7 @@ class Job(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    beat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last sign of life while running
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -1445,6 +1456,197 @@ class BankQuestion(Base):
     explanation: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Application(Base):
+    """An application for a place, sent from the school's public admissions page or entered by staff."""
+
+    __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("tenant_id", "ref"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    ref: Mapped[str] = mapped_column(String(20))  # APP-2027-0001: the parent quotes it
+    status: Mapped[str] = mapped_column(String(12), default="submitted", index=True)
+    # submitted | reviewing | offered | accepted | admitted | declined | withdrawn
+    first_name: Mapped[str] = mapped_column(String(80))
+    middle_name: Mapped[str | None] = mapped_column(String(80))
+    last_name: Mapped[str] = mapped_column(String(80))
+    gender: Mapped[str | None] = mapped_column(String(10))
+    dob: Mapped[date | None] = mapped_column(Date)
+    grade_id: Mapped[int | None] = mapped_column(ForeignKey("grades.id", ondelete="SET NULL"))
+    intake_year: Mapped[int] = mapped_column(Integer)
+    previous_school: Mapped[str | None] = mapped_column(String(200))
+    upi: Mapped[str | None] = mapped_column(String(20))
+    assessment_no: Mapped[str | None] = mapped_column(String(30))
+    birth_cert_no: Mapped[str | None] = mapped_column(String(30))
+    is_boarder: Mapped[bool] = mapped_column(Boolean, default=False)
+    pathway: Mapped[str | None] = mapped_column(String(40))
+    medical_notes: Mapped[str | None] = mapped_column(Text)
+    guardian_name: Mapped[str] = mapped_column(String(200))
+    guardian_phone: Mapped[str] = mapped_column(String(20), index=True)
+    guardian_email: Mapped[str | None] = mapped_column(String(200))
+    guardian_relationship: Mapped[str | None] = mapped_column(String(40))
+    note: Mapped[str | None] = mapped_column(Text)  # from the parent
+    staff_note: Mapped[str | None] = mapped_column(Text)
+    interview_on: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str] = mapped_column(String(10), default="online")  # online | office
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="SET NULL"))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SubjectOffer(Base):
+    """A subject a grade offers in senior school: compulsory for all, or an elective in a pathway, with an optional
+    limit on how many learners can take it (labs, teachers, rooms)."""
+
+    __tablename__ = "subject_offers"
+    __table_args__ = (UniqueConstraint("grade_id", "subject_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    grade_id: Mapped[int] = mapped_column(ForeignKey("grades.id", ondelete="CASCADE"), index=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"))
+    compulsory: Mapped[bool] = mapped_column(Boolean, default=False)
+    pathway: Mapped[str | None] = mapped_column(String(40))  # STEM | Social Sciences | Arts and Sports Science
+    capacity: Mapped[int | None] = mapped_column(Integer)
+
+
+class SubjectChoice(Base):
+    """An elective a learner takes. Compulsory subjects are not stored: every learner in the grade takes them."""
+
+    __tablename__ = "subject_choices"
+    __table_args__ = (UniqueConstraint("learner_id", "subject_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), index=True)
+    chosen_by: Mapped[str] = mapped_column(String(10), default="staff")  # staff | learner
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ConductRecord(Base):
+    """Discipline or merit: what happened, what the school did, and whether the parent was told."""
+
+    __tablename__ = "conduct_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10), default="incident")  # incident | merit
+    happened_on: Mapped[date] = mapped_column(Date)
+    category: Mapped[str] = mapped_column(String(40))
+    severity: Mapped[str] = mapped_column(String(10), default="minor")  # minor | major | serious (incidents)
+    points: Mapped[int] = mapped_column(Integer, default=0)  # minus for incidents, plus for merits
+    description: Mapped[str] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(String(40))  # warning | counselling | detention | parent_meeting | suspension | ...
+    action_until: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | closed
+    parent_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ClinicVisit(Base):
+    """A visit to the sick bay. Health data: only the nurse (staff) and the school's leaders see it."""
+
+    __tablename__ = "clinic_visits"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    complaint: Mapped[str] = mapped_column(String(300))
+    temperature: Mapped[float | None] = mapped_column(Float)
+    treatment: Mapped[str | None] = mapped_column(Text)
+    medication: Mapped[str | None] = mapped_column(String(300))
+    outcome: Mapped[str] = mapped_column(String(20), default="back_to_class")
+    # back_to_class | rest | sent_home | referred
+    parent_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+    seen_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class Exeat(Base):
+    """Permission to leave school: requested, approved, out through the gate, back."""
+
+    __tablename__ = "exeats"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(8))  # shown at the gate
+    reason: Mapped[str] = mapped_column(String(300))
+    leaves_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_back_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    collected_by: Mapped[str | None] = mapped_column(String(200))
+    collector_phone: Mapped[str | None] = mapped_column(String(20))
+    collector_id_no: Mapped[str | None] = mapped_column(String(30))
+    status: Mapped[str] = mapped_column(String(10), default="approved", index=True)
+    # approved | out | returned | cancelled
+    out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Visitor(Base):
+    """The visitors' book at the gate."""
+
+    __tablename__ = "visitors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    name: Mapped[str] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    id_no: Mapped[str | None] = mapped_column(String(30))
+    purpose: Mapped[str] = mapped_column(String(300))
+    to_see: Mapped[str | None] = mapped_column(String(200))
+    learner_id: Mapped[int | None] = mapped_column(ForeignKey("learners.id", ondelete="SET NULL"))
+    vehicle_reg: Mapped[str | None] = mapped_column(String(20))
+    in_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_in_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class FixedAsset(Base):
+    """Something the school owns and uses for years: buildings, desks, computers, buses. Cost goes to the books when
+    it is bought; depreciation spreads it over its useful life."""
+
+    __tablename__ = "fixed_assets"
+    __table_args__ = (UniqueConstraint("tenant_id", "tag"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    tag: Mapped[str] = mapped_column(String(30))  # the number painted or stuck on it
+    name: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(30))
+    location: Mapped[str | None] = mapped_column(String(120))
+    custodian: Mapped[str | None] = mapped_column(String(120))
+    serial_no: Mapped[str | None] = mapped_column(String(80))
+    acquired_on: Mapped[date] = mapped_column(Date)
+    cost_cents: Mapped[int] = mapped_column(BigInteger)
+    salvage_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    life_years: Mapped[float | None] = mapped_column(Float)  # empty: not depreciated (land)
+    method: Mapped[str] = mapped_column(String(10), default="straight")  # straight | reducing
+    rate_percent: Mapped[float | None] = mapped_column(Float)  # reducing balance, per year
+    funding: Mapped[str] = mapped_column(String(12), default="purchase")  # purchase | donation | government | opening
+    depreciated_cents: Mapped[int] = mapped_column(BigInteger, default=0)
+    depreciated_to: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(10), default="active")  # active | disposed
+    disposed_on: Mapped[date | None] = mapped_column(Date)
+    proceeds_cents: Mapped[int | None] = mapped_column(BigInteger)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AiUsage(Base):
+    """Calls to Claude per school, day and feature: for the daily limit and for showing the school what it used."""
+
+    __tablename__ = "ai_usage"
+    __table_args__ = (UniqueConstraint("tenant_id", "day", "feature"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    day: Mapped[date] = mapped_column(Date)
+    feature: Mapped[str] = mapped_column(String(20))  # ask | comment | questions | assistant
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class BellSchedule(Base):
@@ -1632,6 +1834,11 @@ class BusTrip(Base):
     vehicle: Mapped[str | None] = mapped_column(String(20))  # registration on the day
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # where the phone on the bus last was, while the trip runs and the person checking in shares it
+    last_lat: Mapped[float | None] = mapped_column(Float)
+    last_lng: Mapped[float | None] = mapped_column(Float)
+    last_accuracy_m: Mapped[int | None] = mapped_column(Integer)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -1648,3 +1855,114 @@ class BusCheck(Base):
     missed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # expected but not on the bus
     texted: Mapped[list] = mapped_column(JSON, default=list)  # events the parent was told about
     checked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+# ================================================================== running the service (not school data)
+
+class ErrorEvent(Base):
+    """A fault in the API, the worker or someone's browser. Repeats are counted on one row. Holds where it
+    happened and the kind of error, never request bodies, names or phone numbers (services.errors masks them)."""
+
+    __tablename__ = "error_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(10))  # api | worker | browser
+    kind: Mapped[str] = mapped_column(String(120))
+    message: Mapped[str] = mapped_column(String(300), default="")
+    place: Mapped[str] = mapped_column(String(200), default="")
+    trace: Mapped[str | None] = mapped_column(Text)
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    school_id: Mapped[int | None] = mapped_column(Integer)  # the last school it happened to
+    release: Mapped[str | None] = mapped_column(String(40))
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SystemStatus(Base):
+    """Small facts about the running service, e.g. the worker's last sign of life."""
+
+    __tablename__ = "system_status"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class BackupRun(Base):
+    """One row per backup, written by deploy/backup/backup.sh as the database owner; the API only reads it."""
+
+    __tablename__ = "backup_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(10), server_default="running")  # running | ok | failed
+    filename: Mapped[str | None] = mapped_column(String(200))
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    rows: Mapped[int | None] = mapped_column(BigInteger)
+    verified: Mapped[bool] = mapped_column(Boolean, server_default="false")  # restored and every row count matched
+    offsite: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+# =========================================================================== gaps: photos, payouts, eTIMS
+
+class LearnerPhoto(Base):
+    """A learner's passport photo for ID cards and the learner page. Counted in the school's file space."""
+
+    __tablename__ = "learner_photos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), unique=True)
+    content_type: Mapped[str] = mapped_column(String(40))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SalaryPayout(Base):
+    """One salary sent to a phone through M-Pesa B2C. status: sent (waiting for Safaricom's result) | paid | failed |
+    unknown (Safaricom timed out: the money may or may not have moved, so it is never sent again on its own)."""
+
+    __tablename__ = "salary_payouts"
+    __table_args__ = (Index("uq_payout_live", "payslip_id", unique=True, postgresql_where="status <> 'failed'"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    run_id: Mapped[int] = mapped_column(ForeignKey("payroll_runs.id", ondelete="CASCADE"), index=True)
+    payslip_id: Mapped[int] = mapped_column(ForeignKey("payslips.id", ondelete="CASCADE"))
+    phone: Mapped[str] = mapped_column(String(20))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(10), default="sent")
+    originator_id: Mapped[str] = mapped_column(String(64), unique=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    receipt: Mapped[str | None] = mapped_column(String(30))
+    result_desc: Mapped[str | None] = mapped_column(String(300))
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EtimsInvoice(Base):
+    """A fee invoice (NS) or its cancellation (NC) waiting for, or signed by, KRA eTIMS. invc_no is the school's own
+    gapless sequence, given in the same transaction as the invoice, and they are sent strictly in that order."""
+
+    __tablename__ = "etims_invoices"
+    __table_args__ = (UniqueConstraint("tenant_id", "invc_no"), UniqueConstraint("invoice_id", "label"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("invoices.id", ondelete="CASCADE"), index=True)
+    label: Mapped[str] = mapped_column(String(2))  # NS sale | NC credit note
+    invc_no: Mapped[int] = mapped_column(Integer)
+    org_invc_no: Mapped[int | None] = mapped_column(Integer)  # for NC: the sale it cancels
+    status: Mapped[str] = mapped_column(String(10), default="queued", index=True)  # queued | signed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    cu_invoice_no: Mapped[str | None] = mapped_column(String(60))
+    receipt_no: Mapped[int | None] = mapped_column(Integer)
+    internal_data: Mapped[str | None] = mapped_column(String(200))
+    signature: Mapped[str | None] = mapped_column(String(200))
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

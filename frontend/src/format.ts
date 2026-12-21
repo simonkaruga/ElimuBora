@@ -20,3 +20,6 @@ export const today = () => {
 };
 
 export const label = (s: string | null | undefined) => (s || "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+export const fileSize = (n: number) =>
+  n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${n ? Math.max(1, Math.round(n / 1024)) : 0} KB`;

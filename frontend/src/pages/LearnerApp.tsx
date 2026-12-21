@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, cachedGet, Json } from "../api";
 import { has, useAuth } from "../auth";
 import { Files, UploadButton } from "../components/Files";
+import { SignOutOthers } from "../components/SignOutOthers";
 import { ClassWeek } from "../components/TimetableGrid";
 import { Alert, Badge, Card, Empty, Status, Tabs, toast } from "../components/ui";
+import { MyChoices } from "./Senior";
 import { date } from "../format";
 
-type Tab = "homework" | "quizzes" | "notes" | "timetable";
+type Tab = "homework" | "quizzes" | "notes" | "timetable" | "subjects";
 
 export default function LearnerApp() {
   const { me, signOut } = useAuth();
@@ -18,6 +20,7 @@ export default function LearnerApp() {
   useEffect(() => { load(); }, [load]);
   const [week, setWeek] = useState<Json | null | undefined>(undefined);
   const hasWeek = has(me, "timetable");
+  const senior = /^grade 1[0-2]\b/i.test(data?.learner.grade || "");
   useEffect(() => { if (hasWeek) cachedGet("/timetable/my").then((r) => setWeek(r.data.timetable)).catch(() => undefined); }, [hasWeek]);
   const pending = data?.homework.filter((h: Json) => h.status === "pending" || h.status === "overdue").length || 0;
   const open = data?.quizzes.filter((q: Json) => q.can_start || q.in_progress_id).length || 0;
@@ -40,9 +43,10 @@ export default function LearnerApp() {
                 <div><div className="muted small">Quizzes open</div><div style={{ fontSize: 24, fontWeight: 700 }}>{open}</div></div>
               </div>
             </Card>
-            <Tabs value={tab} onChange={setTab} tabs={([["homework", "Homework"], ["quizzes", "Quizzes"], ["notes", "Notes"]] as [Tab, string][]).concat(hasWeek ? [["timetable", "Timetable"]] : [])} />
-            {tab === "timetable" ? <ClassWeek t={week} /> : !data ? <Empty>Loading…</Empty> : tab === "homework" ? <HomeworkList items={data.homework} reload={load} />
+            <Tabs value={tab} onChange={setTab} tabs={([["homework", "Homework"], ["quizzes", "Quizzes"], ["notes", "Notes"]] as [Tab, string][]).concat(hasWeek ? [["timetable", "Timetable"]] : []).concat(senior ? [["subjects", "My subjects"]] : [])} />
+            {tab === "subjects" ? <MyChoices /> : tab === "timetable" ? <ClassWeek t={week} /> : !data ? <Empty>Loading…</Empty> : tab === "homework" ? <HomeworkList items={data.homework} reload={load} />
               : tab === "quizzes" ? <QuizList items={data.quizzes} onTake={setTaking} /> : <NotesList items={data.resources} />}
+            <div style={{ textAlign: "center", paddingTop: 8 }}><SignOutOthers className="btn sm ghost" /><div className="muted small">If you lost a phone or used someone else's</div></div>
           </>
         )}
       </div>

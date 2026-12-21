@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, Form, Request
+import hmac
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import Guardian, Learner, LearnerGuardian, Message, Notice, Tenant
@@ -42,7 +45,7 @@ def bulk(body: BulkIn, ctx: Ctx = Depends(require(*ADMIN, "deputy", "bursar", "t
     if not body.dry_run and (queued := jobs.maybe_queue(ctx, "messages.bulk", body, len(learners))):
         return queued
     bals = balances.balances_for(ctx.db, ctx.tenant_id, [l.id for l in learners]) if "{balance}" in body.body else {}
-    count = cost = 0
+    count, cost = jobs.already_sent(ctx)
     preview = None
     for l in learners:
         text = messaging.render(body.body, learner=l.first_name, adm=l.admission_no, school=ctx.tenant.name,
@@ -53,8 +56,7 @@ def bulk(body: BulkIn, ctx: Ctx = Depends(require(*ADMIN, "deputy", "bursar", "t
                 count += 1
                 cost += messaging.sms_cost(text) if body.channel == "sms" else 0
                 continue
-            m = messaging.send(ctx.db, ctx.tenant_id, phone, text, kind="notice", learner_id=l.id,
-                               channel=body.channel)
+            m = jobs.send_once(ctx, phone, text, kind="notice", learner_id=l.id, channel=body.channel)
             if m:
                 count += 1
                 cost += m.cost_cents
@@ -85,15 +87,21 @@ def list_messages(kind: str | None = None, status: str | None = None, limit: int
                       for m in rows]}
 
 
-@router.post("/delivery-report")
-async def delivery_report(request: Request, db: Session = Depends(get_db)):
+def _from_gateway(token: str = Query("")) -> None:
+    """Africa's Talking does not sign its callbacks, so their addresses carry a secret only it was given."""
+    if not hmac.compare_digest(token.encode(), get_settings().inbound_sms_token.encode()):
+        raise HTTPException(403, "Bad token")
+
+
+@router.post("/delivery-report", dependencies=[Depends(_from_gateway)])
+def delivery_report(ref: str = Form("", alias="id"), status: str = Form(""),
+                    reason: str = Form("", alias="failureReason"), db: Session = Depends(get_db)):
     """Africa's Talking delivery-report callback."""
-    form = await request.form()
-    m = db.scalar(select(Message).where(Message.provider_ref == form.get("id")))
+    m = db.scalar(select(Message).where(Message.provider_ref == ref)) if ref else None
     if m:
-        st = str(form.get("status", "")).lower()
+        st = status.lower()
         m.status = "delivered" if st == "success" else ("failed" if st in ("failed", "rejected") else m.status)
-        m.error = form.get("failureReason") or m.error
+        m.error = reason[:300] or m.error
         db.commit()
     return {"ok": True}
 
@@ -110,13 +118,13 @@ def create_notice(body: NoticeIn, ctx: Ctx = Depends(require(*ADMIN, "deputy", "
     n = Notice(tenant_id=ctx.tenant_id, title=body.title, body=body.body, grade_id=body.grade_id,
                created_by=ctx.user.id)
     ctx.db.add(n)
-    sent = 0
+    sent, job = 0, None
     if body.also_sms:
         res = bulk(BulkIn(body=f"{ctx.tenant.name}: {body.title}. {body.body}"[:918],
                           target="grade" if body.grade_id else "all", grade_id=body.grade_id), ctx)
-        sent = res["messages"]
+        sent, job = res.get("messages", 0), res.get("job")  # a big school's messages go out in the background
     ctx.db.commit()
-    return {"id": n.id, "sms_sent": sent}
+    return {"id": n.id, "sms_sent": sent, "job": job}
 
 
 @router.get("/notices")
@@ -131,7 +139,7 @@ def list_notices(ctx: Ctx = Depends(require(*STAFF))):
 ussd_router = APIRouter(tags=["ussd"])
 
 
-@ussd_router.post("/api/ussd", response_class=PlainTextResponse)
+@ussd_router.post("/api/ussd", response_class=PlainTextResponse, dependencies=[Depends(_from_gateway)])
 def ussd(phoneNumber: str = Form(...), text: str = Form(""), db: Session = Depends(get_db)):  # noqa: N803
     """Fee balance for parents on basic phones: dial the code, see every child's balance."""
     phone = normalize_phone(phoneNumber)

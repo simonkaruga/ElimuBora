@@ -3,16 +3,16 @@ Learners sign in with the school code, their admission number and a PIN; parents
 import random
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import ACADEMIC, STAFF, Ctx, require
-from ..models import (Assignment, Grade, Learner, LearnerAccount, LmsFile, LmsResource, Membership, Quiz, QuizAttempt,
+from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
+from ..models import (Assignment, Grade, Learner, LearnerAccount, LearnerPhoto, LmsFile, LmsResource, Membership, Quiz, QuizAttempt,
                       QuizQuestion, Stream, Subject, Submission, Tenant, User)
 from ..security import hash_otp, make_token
 from ..services import billing, files, messaging
@@ -87,6 +87,8 @@ def create_accounts(body: AccountsIn, ctx: Ctx = Depends(require(*TEACH))):
             ctx.db.add(Membership(user_id=u.id, tenant_id=ctx.tenant_id, role="learner"))
             acct = LearnerAccount(tenant_id=ctx.tenant_id, learner_id=l.id, user_id=u.id, pin_hash="")
             ctx.db.add(acct)
+        else:  # a new PIN also signs out whoever used the old one
+            ctx.db.get(User, acct.user_id).session_version += 1
         acct.pin_hash, acct.failed_attempts, acct.is_active = _pin_hash(l.id, pin), 0, True
         out.append({"learner_id": l.id, "name": l.full_name, "admission_no": l.admission_no,
                     "grade": l.grade.name if l.grade else None, "stream": l.stream.name if l.stream else None,
@@ -134,7 +136,7 @@ def learner_login(body: LearnerLoginIn, db: Session = Depends(get_db)):
     m = db.scalar(select(Membership).where(Membership.user_id == acct.user_id, Membership.tenant_id == tenant.id,
                                            Membership.role == "learner"))
     db.commit()
-    return {"token": make_token(acct.user_id, m.id, _lifetime("learner"), amr="pin"), "active": _membership_out(m)}
+    return {"token": make_token(m.user, m.id, _lifetime("learner"), amr="pin"), "active": _membership_out(m)}
 
 
 def me_learner(ctx: Ctx) -> Learner:
@@ -345,6 +347,61 @@ def _may_open(ctx: Ctx, f: LmsFile) -> bool:
     if isinstance(item, LmsResource) and not item.is_published:
         return False
     return any(_targets(ctx.db, item, l) for l in mine)
+
+
+def _old_work(ctx: Ctx, before: date):
+    """Files learners handed in before a day, for homework also due before it. Work still waiting for a mark is
+    left alone until a year after it was due."""
+    return select(LmsFile.id).join(Submission, Submission.id == LmsFile.submission_id) \
+        .join(Assignment, Assignment.id == Submission.assignment_id) \
+        .where(LmsFile.tenant_id == ctx.tenant_id, Assignment.due_on < before,
+               LmsFile.created_at < datetime.combine(before, time(), timezone.utc),
+               or_(Submission.score.is_not(None), Assignment.due_on < date.today() - timedelta(days=365)))
+
+
+@router.get("/storage")
+def storage(before: date | None = None, ctx: Ctx = Depends(require(*TEACH))):
+    """How much file space is used, by what, and (with ?before=) how much clearing old homework would free."""
+    t = ctx.tenant_id
+    kind = case((LmsFile.submission_id.is_not(None), "handed_in"), (LmsFile.assignment_id.is_not(None), "homework"),
+                else_="notes")
+    by_kind = {k: {"files": n, "bytes": int(b)} for k, n, b in ctx.db.execute(
+        select(kind, func.count(), func.sum(LmsFile.size)).where(LmsFile.tenant_id == t).group_by(kind))}
+    if photos := files.photo_bytes(ctx.db, t):
+        by_kind["photos"] = {"files": ctx.db.scalar(select(func.count()).select_from(LearnerPhoto)
+                                                    .where(LearnerPhoto.tenant_id == t)), "bytes": photos}
+    used = sum(v["bytes"] for v in by_kind.values())
+    limit = billing.storage_limit(ctx.tenant)
+    out = {"used_bytes": used, "limit_bytes": limit, "pct": round(100 * used / limit) if limit else 100,
+           "by_kind": by_kind, "can_clear": ctx.role in ADMIN,
+           "largest": [{**files.file_out(f), "created_at": f.created_at, "shared": f.submission_id is None}
+                       for f in ctx.db.scalars(select(LmsFile).where(LmsFile.tenant_id == t)
+                                               .order_by(LmsFile.size.desc()).limit(10))]}
+    if before:
+        n, b = ctx.db.execute(select(func.count(), func.coalesce(func.sum(LmsFile.size), 0))
+                              .where(LmsFile.id.in_(_old_work(ctx, before)))).one()
+        out["old"] = {"before": before, "files": n, "bytes": int(b)}
+    return out
+
+
+class ClearIn(BaseModel):
+    before: date
+
+
+@router.post("/storage/clear")
+def clear_storage(body: ClearIn, ctx: Ctx = Depends(require(*ADMIN))):
+    """Delete the files learners handed in for marked homework due before a day. Marks, comments and written answers
+    stay; what teachers shared is not touched. Only for work at least 30 days old."""
+    if body.before > date.today() - timedelta(days=30):
+        raise HTTPException(422, "Choose a day at least 30 days ago: newer work may still need marking")
+    n, size = ctx.db.execute(select(func.count(), func.coalesce(func.sum(LmsFile.size), 0))
+                             .where(LmsFile.id.in_(_old_work(ctx, body.before)))).one()
+    ctx.db.execute(delete(LmsFile).where(LmsFile.id.in_(_old_work(ctx, body.before)))
+                   .execution_options(synchronize_session=False))
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "files.cleared", "tenant", ctx.tenant_id, before=body.before,
+          files=n, bytes=int(size))
+    ctx.db.commit()
+    return {"files": n, "bytes": int(size)}
 
 
 @router.get("/files/{file_id}")

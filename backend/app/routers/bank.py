@@ -3,11 +3,12 @@ change a quiz, its answers or its marks."""
 import random
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ..deps import STAFF, Ctx, require
 from ..models import BankQuestion, Grade, Quiz, Subject
+from ..services import ai
 from ..util import audit
 from .lms import TEACH, QuestionIn, _validate_question
 
@@ -129,3 +130,46 @@ def from_quiz(quiz_id: int, topic: str | None = None, difficulty: str = "medium"
         added += 1
     ctx.db.commit()
     return {"added": added, "skipped": len(z.questions) - added}
+
+
+class GenerateIn(BaseModel):
+    subject_id: int
+    grade_id: int | None = None
+    topic: str = Field(min_length=2, max_length=120)
+    count: int = Field(5, ge=1, le=15)
+    kind: str | None = Field(None, pattern="^(single|multi|truefalse|short)$")
+    difficulty: str = Field("medium", pattern=LEVELS)
+    lang: str = Field("en", pattern="^(en|sw)$")
+
+
+@router.post("/generate")
+def generate(body: GenerateIn, ctx: Ctx = Depends(require(*TEACH))):
+    """Draft questions with Claude for the teacher to check. Nothing is saved: the teacher keeps the ones they want."""
+    subject = ctx.get(Subject, body.subject_id)
+    grade = ctx.get(Grade, body.grade_id) if body.grade_id else None
+    st = ai.status(ctx.db, ctx.tenant)
+    if not st["available"]:
+        raise HTTPException(409, "Question drafting needs Claude, which is not set up on this server" if not st["configured"]
+                            else "Your school has turned Claude off (Setup > School)" if not st["school_on"]
+                            else f"Your school has used today's {st['daily_limit']} Claude requests. Try again tomorrow.")
+    language = "Kiswahili" if body.lang == "sw" or subject.name.lower().startswith("kiswahili") else "English"
+    drafts = ai.draft_questions(ctx.db, ctx.tenant, subject.name, grade.name if grade else None, body.topic.strip(),
+                                body.count, body.kind, body.difficulty, language)
+    ctx.db.commit()  # the usage count
+    if drafts is None:
+        raise HTTPException(502, "Claude could not draft questions just now. Try again, or change the topic.")
+    out, dropped = [], 0
+    for i, d in enumerate(drafts):
+        try:  # a question that does not hold together is left out, not shown half-right
+            if not d.prompt.strip() or (d.kind != "short" and not d.correct_options):
+                raise ValueError("incomplete")
+            q = _validate_question(i, BankIn(
+                subject_id=subject.id, grade_id=body.grade_id, topic=body.topic.strip(), difficulty=body.difficulty,
+                kind=d.kind, prompt=d.prompt.strip(), options=[o.strip() for o in d.options],
+                answer=d.correct_options if d.kind != "short" else d.accepted_answers,
+                explanation=(d.explanation or "").strip() or None))
+        except (HTTPException, ValueError):  # pydantic's ValidationError is a ValueError
+            dropped += 1
+            continue
+        out.append(q.model_dump())
+    return {"questions": out, "dropped": dropped}

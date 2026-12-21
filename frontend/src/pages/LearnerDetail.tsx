@@ -1,3 +1,4 @@
+import { LeavingCertificate, LearnerPhoto } from "../components/Documents";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, Json } from "../api";
@@ -24,9 +25,11 @@ export default function LearnerDetail() {
     <Page title={l.full_name} sub={<>{l.admission_no} · {l.grade || "No grade"} {l.stream || ""} {l.pathway && `· ${l.pathway}`} · <Status s={l.status} /></>}
       actions={<>
         <button className="btn" onClick={() => setModal("edit")}>Edit</button>
+        {l.status !== "active" && can(me, "director", "principal", "deputy") && <button className="btn" onClick={() => setModal("leaving")}>Leaving certificate</button>}
         {fin && <button className="btn" onClick={() => setModal("stk")}>M-Pesa prompt</button>}
         {fin && <button className="btn primary" onClick={() => setModal("pay")}>Receive payment</button>}
       </>}>
+      {modal === "leaving" && <LeavingCertificate learnerId={l.id} onClose={() => setModal(null)} />}
       <div className="grid g4">
         {fees && <><Stat k="Balance" v={l.balance_cents < 0 ? `${kes(-l.balance_cents)} CR` : kes(l.balance_cents)} tone={l.balance_cents > 0 ? "bad" : "good"} />
         <Stat k="Billed (all time)" v={kes(st?.invoiced_cents)} />
@@ -35,7 +38,7 @@ export default function LearnerDetail() {
       </div>
       <Tabs value={tab} onChange={setTab} tabs={fees ? [["statement", "Fee statement"], ["profile", "Profile & guardians"], ["fees", "Fee options"], ["attendance", "Attendance"]] : [["profile", "Profile & guardians"], ["attendance", "Attendance"]]} />
       {tab === "statement" && <Statement st={st} fin={fin} learner={l} onChange={refresh} setModal={setModal} />}
-      {tab === "profile" && <Profile l={l} onChange={refresh} />}
+      {tab === "profile" && <Profile l={l} onChange={refresh} canPhoto={can(me, "director", "principal", "bursar", "deputy", "staff")} />}
       {tab === "fees" && <FeeOptions l={l} fin={fin} onChange={refresh} />}
       {tab === "attendance" && <AttendanceHistory id={l.id} />}
       {modal === "edit" && <LearnerForm learner={l} onClose={() => setModal(null)} onSaved={() => { setModal(null); refresh(); }} />}
@@ -71,7 +74,7 @@ function Statement({ st, fin, learner, onChange, setModal }: { st: Json; fin: bo
                 {st.entries.map((e: Json) => (
                   <tr key={`${e.type}${e.id}`} style={e.status === "voided" || e.status === "void" ? { opacity: 0.5, textDecoration: "line-through" } : undefined}>
                     <td>{date(e.date)}</td>
-                    <td>{e.type === "invoice" ? e.ref : <Link to={`/receipts/${e.id}`}>{e.ref}</Link>}</td>
+                    <td>{e.type === "invoice" ? <>{e.ref}{e.etims_no && <div className="muted small">KRA {e.etims_no}</div>}</> : <Link to={`/receipts/${e.id}`}>{e.ref}</Link>}</td>
                     <td>{e.description} {e.status === "voided" && <Badge tone="red">void: {e.void_reason}</Badge>} {e.type === "refund" && <Badge tone="blue">refund</Badge>}</td>
                     <td className="num">{e.debit_cents ? kes(e.debit_cents) : ""}</td>
                     <td className="num">{e.credit_cents ? kes(e.credit_cents) : ""}</td>
@@ -99,13 +102,14 @@ function Statement({ st, fin, learner, onChange, setModal }: { st: Json; fin: bo
   );
 }
 
-function Profile({ l, onChange }: { l: Json; onChange: () => void }) {
+function Profile({ l, onChange, canPhoto }: { l: Json; onChange: () => void; canPhoto: boolean }) {
   const [adding, setAdding] = useState(false);
   const [g, setG] = useState({ full_name: "", phone: "", relationship: "", is_primary: false });
   const { busy, run } = useAction();
   return (
     <div className="grid g2">
       <Card title="Details">
+        <div style={{ marginBottom: 14 }}><LearnerPhoto learnerId={l.id} has={l.has_photo} canEdit={canPhoto} onChange={onChange} /></div>
         <dl className="grid g2" style={{ margin: 0, rowGap: 10 }}>
           {[["Gender", l.gender === "F" ? "Female" : l.gender === "M" ? "Male" : "—"], ["Date of birth", date(l.dob)], ["UPI", l.upi || "—"],
             ["Birth certificate", l.birth_cert_no || "—"], ["Assessment no.", l.assessment_no || "—"], ["Admitted", date(l.admitted_on)],

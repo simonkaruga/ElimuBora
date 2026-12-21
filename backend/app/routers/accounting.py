@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from ..deps import ADMIN, FINANCE, Ctx, require
 from ..models import (Account, BankStatementLine, Budget, Invoice, InvoiceLine, JournalEntry, JournalLine, Payment,
-                      PaymentAllocation, PaymentVoucher, PayrollRun, PurchaseOrder, StockMovement, Supplier,
+                      PaymentAllocation, PaymentVoucher, PayrollRun, PurchaseOrder, StockItem, StockMovement, Supplier,
                       SupplierBill, Term, VoteHead)
 from ..services import balances, ledger
 from ..services.importer import _date, _money, read_table
@@ -208,7 +208,7 @@ def list_pos(status: str | None = None, ctx: Ctx = Depends(require(*FINANCE))):
 
 @router.post("/orders/{po_id}/approve")
 def approve_po(po_id: int, ctx: Ctx = Depends(require(*ADMIN))):
-    p = ctx.get(PurchaseOrder, po_id)
+    p = ctx.get(PurchaseOrder, po_id, lock=True)
     if p.status != "draft":
         raise HTTPException(409, f"This order is already {p.status}")
     _self_approval_ok(ctx, p.created_by)
@@ -220,7 +220,7 @@ def approve_po(po_id: int, ctx: Ctx = Depends(require(*ADMIN))):
 
 @router.post("/orders/{po_id}/cancel")
 def cancel_po(po_id: int, ctx: Ctx = Depends(require(*FINANCE))):
-    p = ctx.get(PurchaseOrder, po_id)
+    p = ctx.get(PurchaseOrder, po_id, lock=True)
     if p.status not in ("draft", "approved"):
         raise HTTPException(409, f"A {p.status} order cannot be cancelled")
     p.status = "cancelled"
@@ -234,6 +234,7 @@ class BillIn(BaseModel):
     supplier_id: int
     po_id: int | None = None
     supplier_ref: str | None = None
+    etims_invoice_no: str | None = Field(None, max_length=60)
     description: str = Field(min_length=2)
     account_code: str = "5199"
     vote_head_id: int | None = None
@@ -244,7 +245,8 @@ class BillIn(BaseModel):
 
 def bill_out(b: SupplierBill, ctx: Ctx | None = None) -> dict:
     return {"id": b.id, "number": b.number, "supplier_id": b.supplier_id, "supplier": b.supplier.name,
-            "po_id": b.po_id, "supplier_ref": b.supplier_ref, "description": b.description,
+            "po_id": b.po_id, "supplier_ref": b.supplier_ref, "etims_invoice_no": b.etims_invoice_no,
+            "description": b.description,
             "account_code": b.account_code, "vote_head_id": b.vote_head_id, "bill_date": b.bill_date,
             "due_on": b.due_on, "amount_cents": b.amount_cents, "paid_cents": b.paid_cents,
             "balance_cents": b.amount_cents - b.paid_cents, "status": b.status,
@@ -257,7 +259,7 @@ def create_bill(ctx: Ctx, body: BillIn) -> SupplierBill:
         ctx.get(VoteHead, body.vote_head_id)
     acct = _expense_account(ctx, body.account_code, allow_stock=True)
     if body.po_id:
-        po = ctx.get(PurchaseOrder, body.po_id)
+        po = ctx.get(PurchaseOrder, body.po_id, lock=True)
         if po.status != "approved":
             raise HTTPException(409, f"{po.number} is {po.status}; only an approved order can be billed")
         if po.supplier_id != body.supplier_id:
@@ -276,6 +278,35 @@ def create_bill(ctx: Ctx, body: BillIn) -> SupplierBill:
         _err(exc)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "bill.created", "bill", b.id, amount=b.amount_cents)
     return b
+
+
+class EtimsIn(BaseModel):
+    etims_invoice_no: str = Field(min_length=3, max_length=60)
+
+
+@router.post("/bills/{bill_id}/etims")
+def set_etims(bill_id: int, body: EtimsIn, ctx: Ctx = Depends(require(*FINANCE))):
+    """The supplier's eTIMS invoice often arrives after the goods: record it when it does."""
+    b = ctx.get(SupplierBill, bill_id, lock=True)
+    b.etims_invoice_no = body.etims_invoice_no.strip().upper()
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "bill.etims", "bill", b.id, etims=b.etims_invoice_no)
+    ctx.db.commit()
+    return bill_out(b)
+
+
+@router.get("/etims-check")
+def etims_check(start: date, end: date, ctx: Ctx = Depends(require(*FINANCE))):
+    """Expenses in a period that have no eTIMS invoice from the supplier, and suppliers with no KRA PIN.
+    KRA does not allow such expenses as deductions; salaries, bank charges and interest do not need one."""
+    bills = ctx.db.scalars(select(SupplierBill).where(
+        SupplierBill.tenant_id == ctx.tenant_id, SupplierBill.status != "void",
+        SupplierBill.bill_date >= start, SupplierBill.bill_date <= end).order_by(SupplierBill.bill_date)).all()
+    missing = [b for b in bills if not b.etims_invoice_no]
+    no_pin = {b.supplier_id: b.supplier.name for b in bills if not (b.supplier.kra_pin or "").strip()}
+    return {"bills": len(bills), "total_cents": sum(b.amount_cents for b in bills),
+            "missing": [bill_out(b) for b in missing], "missing_cents": sum(b.amount_cents for b in missing),
+            "suppliers_without_pin": [{"supplier_id": k, "name": v} for k, v in no_pin.items()],
+            "school_pin": (ctx.tenant.settings or {}).get("kra_pin")}
 
 
 @router.post("/bills")
@@ -302,13 +333,31 @@ class VoidIn(BaseModel):
     reason: str = Field(min_length=3)
 
 
+def _return_stock(ctx: Ctx, b: SupplierBill, reason: str) -> None:
+    for m in ctx.db.scalars(select(StockMovement).where(StockMovement.bill_id == b.id)).all():
+        i = ctx.get(StockItem, m.item_id, lock=True)
+        if i.qty_on_hand + 1e-9 < m.qty or i.value_cents < m.value_cents:
+            raise HTTPException(409, f"Some of the {i.name} on this bill has already been issued, so the bill "
+                                     "cannot be voided")
+        ctx.db.add(StockMovement(tenant_id=ctx.tenant_id, item_id=i.id, kind="adjust", qty=-m.qty,
+                                 value_cents=-m.value_cents, supplier_id=b.supplier_id, move_date=date.today(),
+                                 note=f"Void {b.number}: {reason}"[:300], created_by=ctx.user.id))
+        i.qty_on_hand, i.value_cents = round(i.qty_on_hand - m.qty, 6), i.value_cents - m.value_cents
+
+
 @router.post("/bills/{bill_id}/void")
 def void_bill(bill_id: int, body: VoidIn, ctx: Ctx = Depends(require(*ADMIN, "bursar"))):
-    b = ctx.get(SupplierBill, bill_id)
+    b = ctx.get(SupplierBill, bill_id, lock=True)
     if b.paid_cents:
         raise HTTPException(409, "Part of this bill is paid; it cannot be voided")
     if b.status == "void":
         raise HTTPException(409, "Already void")
+    if waiting := ctx.db.scalars(select(PaymentVoucher.number).where(
+            PaymentVoucher.bill_id == b.id, PaymentVoucher.status.in_(("prepared", "approved")))).all():
+        raise HTTPException(409, f"Cancel {', '.join(waiting)} first: it would still pay this bill")
+    if ctx.db.scalar(select(StockMovement.id).where(StockMovement.bill_id == b.id).limit(1)):
+        # the goods come back out of the store at what they cost, or the store's value and the books part ways
+        _return_stock(ctx, b, body.reason)
     try:
         ledger.reverse(ctx.db, ctx.tenant_id, "bill", b.id, date.today(), f"Void {b.number}: {body.reason}")
     except ValueError as exc:
@@ -355,7 +404,7 @@ def _user_names(ctx: Ctx, ids) -> dict[int, str]:
 def create_voucher(body: VoucherIn, ctx: Ctx = Depends(require(*FINANCE))):
     data = body.model_dump()
     if body.bill_id:
-        b = ctx.get(SupplierBill, body.bill_id)
+        b = ctx.get(SupplierBill, body.bill_id, lock=True)
         if b.status not in ("unpaid", "part_paid"):
             raise HTTPException(409, f"{b.number} is {b.status}")
         committed = ctx.db.scalar(select(func.coalesce(func.sum(PaymentVoucher.amount_cents), 0)).where(
@@ -396,7 +445,7 @@ def list_vouchers(status: str | None = None, ctx: Ctx = Depends(require(*FINANCE
 
 @router.post("/vouchers/{voucher_id}/approve")
 def approve_voucher(voucher_id: int, ctx: Ctx = Depends(require(*ADMIN))):
-    v = ctx.get(PaymentVoucher, voucher_id)
+    v = ctx.get(PaymentVoucher, voucher_id, lock=True)
     if v.status != "prepared":
         raise HTTPException(409, f"This voucher is already {v.status}")
     _self_approval_ok(ctx, v.prepared_by)
@@ -413,7 +462,7 @@ class PayVoucherIn(BaseModel):
 
 @router.post("/vouchers/{voucher_id}/pay")
 def pay_voucher(voucher_id: int, body: PayVoucherIn, ctx: Ctx = Depends(require(*FINANCE))):
-    v = ctx.get(PaymentVoucher, voucher_id)
+    v = ctx.get(PaymentVoucher, voucher_id, lock=True)
     if v.status != "approved":
         raise HTTPException(409, "Only an approved voucher can be paid")
     paid_on = body.paid_on or date.today()
@@ -423,7 +472,9 @@ def pay_voucher(voucher_id: int, body: PayVoucherIn, ctx: Ctx = Depends(require(
     except ValueError as exc:
         _err(exc)
     if v.bill_id:
-        b = ctx.db.get(SupplierBill, v.bill_id)
+        b = ctx.get(SupplierBill, v.bill_id, lock=True)
+        if b.status not in ("unpaid", "part_paid"):
+            raise HTTPException(409, f"{b.number} is {b.status}; cancel this voucher")
         debit = ledger.account(ctx.db, ctx.tenant_id, "2200")
     else:
         debit = ledger.account(ctx.db, ctx.tenant_id, v.account_code)
@@ -444,7 +495,7 @@ def pay_voucher(voucher_id: int, body: PayVoucherIn, ctx: Ctx = Depends(require(
 
 @router.post("/vouchers/{voucher_id}/cancel")
 def cancel_voucher(voucher_id: int, body: VoidIn, ctx: Ctx = Depends(require(*FINANCE))):
-    v = ctx.get(PaymentVoucher, voucher_id)
+    v = ctx.get(PaymentVoucher, voucher_id, lock=True)
     if v.status == "paid":
         if ctx.role not in ADMIN:
             raise HTTPException(403, "Only the director or principal can reverse a paid voucher")
@@ -453,7 +504,7 @@ def cancel_voucher(voucher_id: int, body: VoidIn, ctx: Ctx = Depends(require(*FI
         except ValueError as exc:
             _err(exc)
         if v.bill_id:
-            b = ctx.db.get(SupplierBill, v.bill_id)
+            b = ctx.get(SupplierBill, v.bill_id, lock=True)
             b.paid_cents -= v.amount_cents
             b.status = "unpaid" if b.paid_cents == 0 else "part_paid"
     elif v.status == "cancelled":
@@ -679,13 +730,13 @@ def auto_match(ctx: Ctx, code: str, window_days: int = 4) -> int:
 
 
 @router.post("/bank/import")
-async def bank_import(file: UploadFile = File(...), account_code: str = Form("1020"),
+def bank_import(file: UploadFile = File(...), account_code: str = Form("1020"),
                       ctx: Ctx = Depends(require(*FINANCE))):
     """CSV or Excel bank statement: date, description, reference, and either amount or money in / money out."""
     if account_code not in ("1010", "1020"):
         raise HTTPException(422, "Statements can be imported for the bank (1020) or M-Pesa (1010) account")
     try:
-        rows = read_table(file.filename or "x.csv", await file.read())
+        rows = read_table(file.filename or "x.csv", file.file.read())
     except Exception as exc:
         raise HTTPException(422, f"Could not read that file: {exc}")
     batch = f"{date.today():%Y%m%d}-{next_number(ctx.db, ctx.tenant_id, 'bank_batch')}"

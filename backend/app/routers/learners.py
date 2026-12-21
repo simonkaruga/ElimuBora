@@ -6,10 +6,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
-from ..models import (Discount, Grade, Guardian, Invoice, Learner, LearnerGuardian, LearnerOptionalItem, Payment,
-                      Stream, Term, VoteHead)
-from ..services import balances, importer
-from ..util import audit, normalize_phone
+from ..models import (Discount, EtimsInvoice, Grade, Guardian, Invoice, Learner, LearnerGuardian, LearnerOptionalItem,
+                      LearnerPhoto, Payment, Stream, Term, VoteHead)
+from ..services import balances, files, importer
+from ..util import audit, next_number, normalize_phone, now
 
 router = APIRouter(prefix="/api/learners", tags=["learners"])
 
@@ -134,6 +134,27 @@ def create_learner(body: LearnerIn, ctx: Ctx = Depends(require(*ADMIN, "bursar",
     return learner_out(learner, 0)
 
 
+@router.get("/id-cards")
+def id_cards(grade_id: int | None = None, stream_id: int | None = None, ctx: Ctx = Depends(require(*STAFF))):
+    """What goes on a class's ID cards: name, number, class, the main parent's phone for emergencies."""
+    q = select(Learner).where(Learner.tenant_id == ctx.tenant_id, Learner.status == "active")
+    if grade_id:
+        q = q.where(Learner.grade_id == grade_id)
+    if stream_id:
+        q = q.where(Learner.stream_id == stream_id)
+    rows = ctx.db.scalars(q.order_by(Learner.grade_id, Learner.stream_id, Learner.first_name).limit(2000)).all()
+    photos = set(ctx.db.scalars(select(LearnerPhoto.learner_id).where(
+        LearnerPhoto.learner_id.in_([l.id for l in rows] or [0]))))
+    out = []
+    for l in rows:
+        g = next((lg.guardian for lg in l.guardian_links if lg.is_primary), None) or (
+            l.guardian_links[0].guardian if l.guardian_links else None)
+        out.append({"id": l.id, "name": l.full_name, "admission_no": l.admission_no, "upi": l.upi,
+                    "class": f"{l.grade.name if l.grade else ''} {l.stream.name if l.stream else ''}".strip(),
+                    "boarder": l.is_boarder, "emergency": g.phone if g else None, "photo": l.id in photos})
+    return {"school": ctx.tenant.name, "phone": ctx.tenant.phone, "year": date.today().year, "cards": out}
+
+
 @router.get("/{learner_id}")
 def get_learner(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     l = ctx.get(Learner, learner_id)
@@ -146,6 +167,7 @@ def get_learner(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     siblings = ctx.db.scalars(select(Learner).join(LearnerGuardian).where(
         LearnerGuardian.guardian_id.in_([lg.guardian_id for lg in l.guardian_links]),
         Learner.id != l.id).distinct()).all() if l.guardian_links else []
+    out["has_photo"] = ctx.db.scalar(select(LearnerPhoto.id).where(LearnerPhoto.learner_id == l.id)) is not None
     out["siblings"] = [{"id": s.id, "name": s.full_name, "admission_no": s.admission_no,
                         "grade": s.grade.name if s.grade else None} for s in siblings]
     out["optional_vote_heads"] = list(ctx.db.scalars(select(LearnerOptionalItem.vote_head_id).where(
@@ -174,6 +196,50 @@ def update_learner(learner_id: int, body: LearnerIn, ctx: Ctx = Depends(require(
         ctx.db.rollback()
         raise HTTPException(409, f"Admission number {body.admission_no} is already used")
     return learner_out(l)
+
+
+# ================================================================== photo
+
+PHOTO_ROLES = (*ADMIN, "bursar", "deputy", "staff")
+
+
+@router.get("/{learner_id}/photo")
+def get_photo(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
+    l = ctx.get(Learner, learner_id)
+    p = ctx.db.scalar(select(LearnerPhoto).where(LearnerPhoto.learner_id == l.id))
+    if p is None:
+        raise HTTPException(404, "No photo yet")
+    return files.as_image(p.content_type, p.data)
+
+
+@router.put("/{learner_id}/photo")
+def put_photo(learner_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(require(*PHOTO_ROLES))):
+    l = ctx.get(Learner, learner_id)
+    ctype, data = files.read_photo(file)
+    p = ctx.db.scalar(select(LearnerPhoto).where(LearnerPhoto.learner_id == l.id).with_for_update())
+    files.make_room(ctx.db, ctx.tenant_id, len(data) - (p.size if p else 0))
+    if p is None:
+        p = LearnerPhoto(tenant_id=ctx.tenant_id, learner_id=l.id)
+        ctx.db.add(p)
+    p.content_type, p.data, p.size, p.uploaded_by, p.updated_at = ctype, data, len(data), ctx.user.id, now()
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.photo", "learner", l.id, size=len(data))
+    try:
+        ctx.db.commit()
+    except IntegrityError:  # two uploads for the same learner at once: the other one won
+        ctx.db.rollback()
+        raise HTTPException(409, "Someone else just changed this photo. Try again.")
+    return {"ok": True, "size": len(data)}
+
+
+@router.delete("/{learner_id}/photo")
+def delete_photo(learner_id: int, ctx: Ctx = Depends(require(*PHOTO_ROLES))):
+    l = ctx.get(Learner, learner_id)
+    p = ctx.db.scalar(select(LearnerPhoto).where(LearnerPhoto.learner_id == l.id))
+    if p:
+        ctx.db.delete(p)
+        audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.photo_removed", "learner", l.id)
+        ctx.db.commit()
+    return {"ok": True}
 
 
 @router.post("/{learner_id}/guardians")
@@ -208,6 +274,31 @@ def set_status(learner_id: int, body: StatusIn, ctx: Ctx = Depends(require(*ADMI
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.status", "learner", l.id, status=body.status, note=body.note)
     ctx.db.commit()
     return learner_out(l)
+
+
+class LeavingIn(BaseModel):
+    reason: str = Field("Completed", max_length=200)
+    conduct: str = Field("Good", max_length=300)
+    remarks: str | None = Field(None, max_length=1000)
+
+
+@router.post("/{learner_id}/leaving-certificate")
+def leaving_certificate(learner_id: int, body: LeavingIn, ctx: Ctx = Depends(require(*ADMIN, "deputy"))):
+    """A numbered leaving certificate for a learner who has left. Fees owed are not shown: schools may not hold back
+    a learner's certificate over fees, and the balance is followed up separately."""
+    l = ctx.get(Learner, learner_id, lock=True)
+    if l.status == "active":
+        raise HTTPException(409, "Mark the learner as transferred, left or alumni first")
+    serial = f"LC-{next_number(ctx.db, ctx.tenant_id, 'leaving'):05d}"
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.leaving_certificate", "learner", l.id, serial=serial,
+          reason=body.reason)
+    ctx.db.commit()
+    return {"serial": serial, "issued_on": date.today(), "school": {"name": ctx.tenant.name, "address": ctx.tenant.address,
+            "phone": ctx.tenant.phone, "uic": ctx.tenant.uic, "county": ctx.tenant.county},
+            "learner": {"name": l.full_name, "admission_no": l.admission_no, "upi": l.upi, "assessment_no": l.assessment_no,
+                        "dob": l.dob, "gender": l.gender, "admitted_on": l.admitted_on, "left_on": l.left_on,
+                        "grade": l.grade.name if l.grade else None, "status": l.status},
+            "reason": body.reason, "conduct": body.conduct, "remarks": body.remarks, "signed_by": ctx.user.full_name}
 
 
 class OptionalIn(BaseModel):
@@ -265,8 +356,13 @@ def statement(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
 def build_statement(ctx: Ctx, l: Learner) -> dict:
     """Chronological statement: invoices (debits) and receipts (credits) with a running balance."""
     entries = []
-    for inv in ctx.db.scalars(select(Invoice).where(Invoice.learner_id == l.id)):
+    invoices = ctx.db.scalars(select(Invoice).where(Invoice.learner_id == l.id)).all()
+    kra = {r.invoice_id: r.cu_invoice_no for r in ctx.db.scalars(select(EtimsInvoice).where(
+        EtimsInvoice.invoice_id.in_([i.id for i in invoices] or [0]), EtimsInvoice.label == "NS",
+        EtimsInvoice.status == "signed"))}
+    for inv in invoices:
         entries.append({"date": inv.issued_on, "type": "invoice", "id": inv.id, "ref": inv.number,
+                        "etims_no": kra.get(inv.id),
                         "description": inv.memo or inv.kind.replace("_", " ").title(), "status": inv.status,
                         "debit_cents": inv.total_cents if inv.status == "open" else 0, "credit_cents": 0,
                         "lines": [{"description": ln.description, "amount_cents": ln.amount_cents}
@@ -298,10 +394,10 @@ def build_statement(ctx: Ctx, l: Learner) -> dict:
 
 
 @router.post("/import")
-async def import_learners(file: UploadFile = File(...), dry_run: bool = Form(True),
+def import_learners(file: UploadFile = File(...), dry_run: bool = Form(True),
                           ctx: Ctx = Depends(require(*ADMIN, "bursar", "deputy"))):
     """Upload Excel/CSV. Run with dry_run=true first to see row errors, then again with false to save."""
-    content = await file.read()
+    content = file.file.read()
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(413, "File too large (10 MB max)")
     try:

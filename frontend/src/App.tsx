@@ -1,11 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, outbox } from "./api";
 import { ACADEMIC, can, FINANCE, has, useAuth } from "./auth";
 import { Loading } from "./components/ui";
 import { Upgrade } from "./components/Upgrade";
 import Account from "./pages/Account";
+import Admissions from "./pages/Admissions";
+import Apply from "./pages/Apply";
 import Arrears from "./pages/Arrears";
+import Assets from "./pages/Assets";
+import Senior from "./pages/Senior";
+import Welfare from "./pages/Welfare";
 import Assessment from "./pages/Assessment";
 import Attendance from "./pages/Attendance";
 import Audit from "./pages/Audit";
@@ -48,14 +53,15 @@ type NavItem = { to: string; label: string; feature?: string; roles?: string[]; 
 
 function useOnline() {
   const [online, setOnline] = useState(navigator.onLine);
-  const [queued, setQueued] = useState(outbox.list().length);
+  const [queued, setQueued] = useState(outbox.list().length - outbox.refused().length);
+  const [refused, setRefused] = useState(outbox.refused());
   useEffect(() => {
     const up = () => {
       setOnline(true);
       outbox.flush();
     };
     const down = () => setOnline(false);
-    const q = () => setQueued(outbox.list().length);
+    const q = () => { const no = outbox.refused(); setRefused(no); setQueued(outbox.list().length - no.length); };
     window.addEventListener("online", up);
     window.addEventListener("offline", down);
     window.addEventListener("eb-outbox", q);
@@ -66,15 +72,25 @@ function useOnline() {
       window.removeEventListener("eb-outbox", q);
     };
   }, []);
-  return { online, queued };
+  return { online, queued, refused };
 }
 
 function Shell() {
   const { me, signOut } = useAuth();
   const [open, setOpen] = useState(false);
+  const [jump, setJump] = useState("");
+  const jumpRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !t.isContentEditable) { e.preventDefault(); jumpRef.current?.focus(); }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   const [unmatched, setUnmatched] = useState(0);
   const loc = useLocation();
-  const { online, queued } = useOnline();
+  const { online, queued, refused } = useOnline();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
     const locked = !!me?.security?.mfa_required && me.security.signed_in_with !== "mfa";
@@ -85,6 +101,8 @@ function Shell() {
     ["", [{ to: "/", label: "Dashboard" }]],
     ["People", [
       { to: "/learners", label: "Learners" },
+      { to: "/admissions", label: "Admissions", roles: [...FINANCE, "deputy", "staff"] },
+      { to: "/welfare", label: "Welfare & gate" },
       { to: "/staff", feature: "hr", label: "Staff & leave", roles: [...FINANCE, "deputy"] },
       { to: "/me", feature: "hr", label: "My HR" },
       { to: "/account", label: "My account & security" },
@@ -99,6 +117,7 @@ function Shell() {
       { to: "/expenses", feature: "accounting", label: "Expenses & vouchers", roles: FINANCE },
       { to: "/payroll", feature: "hr", label: "Payroll", roles: FINANCE },
       { to: "/bank", feature: "accounting", label: "Bank reconciliation", roles: FINANCE },
+      { to: "/assets", feature: "accounting", label: "Fixed assets", roles: [...FINANCE, "deputy"] },
       { to: "/books", feature: "fees", label: "Ledgers", roles: FINANCE },
       { to: "/reports", feature: "accounting", label: "Reports & term close", roles: FINANCE },
     ]],
@@ -106,6 +125,7 @@ function Shell() {
       { to: "/attendance", label: "Attendance" },
       { to: "/assessment", label: "CBE assessment" },
       { to: "/exams", label: "Exams & analysis" },
+      { to: "/senior", label: "Pathways & subjects" },
       { to: "/report-cards", label: "Report cards", roles: [...ACADEMIC, "deputy"] },
       { to: "/learning", feature: "learning", label: "Homework & quizzes" },
       { to: "/timetable", feature: "timetable", label: "Timetable" },
@@ -137,13 +157,17 @@ function Shell() {
   const under = (to: string) => loc.pathname === to || loc.pathname.startsWith(`${to}/`);
   const here = loc.pathname.startsWith("/receipts/") ? "fees" : groups.flatMap(([, items]) => items).find((i) => i.to !== "/" && under(i.to))?.feature;
   const others = me.memberships.filter((m) => m.membership_id !== me.active.membership_id);
+
   return (
     <div className="shell">
       <aside className={`side ${open ? "open" : ""}`}>
         <div className="brand"><img src="/icon.svg" alt="" /> ElimuBora</div>
+        <input ref={jumpRef} className="nav-jump" placeholder="Jump to…  ( / )" aria-label="Find a page" value={jump} onChange={(e) => setJump(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") setJump(""); if (e.key === "Enter") { const a = document.querySelector<HTMLAnchorElement>(".nav a"); if (a) { a.click(); setJump(""); a.blur(); } } }} />
         <nav className="nav">
           {groups.map(([g, items]) => {
-            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account") && (has(me, i.feature) || money));
+            const visible = items.filter((i) => (!i.roles || i.roles.includes(me.active.role)) && (!locked || i.to === "/account") && (has(me, i.feature) || money)
+              && (!jump.trim() || `${g} ${i.label}`.toLowerCase().includes(jump.trim().toLowerCase())));
             if (!visible.length) return null;
             return (
               <div key={g}>
@@ -190,6 +214,16 @@ function Shell() {
             {online && queued > 0 && <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => outbox.flush()}>Sync now</button>}
           </div>
         )}
+        {refused.length > 0 && (
+          <div className="offline-bar" role="alert">
+            <strong>Not saved:</strong> the school's records did not accept {refused.length === 1 ? "something" : `${refused.length} things`} you saved offline.
+            {refused.map((x) => (
+              <div key={x.id}>{x.label}: {x.refused}
+                <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => outbox.retry(x.id)}>Try again</button>
+                <button className="btn sm ghost" onClick={() => confirm(`Delete “${x.label}” from this device? What was entered is lost.`) && outbox.drop(x.id)}>Delete</button>
+              </div>))}
+          </div>
+        )}
         {notice && !loc.search.includes("tab=subscription") && (
           <div className={`billing-bar ${billing?.read_only ? "stop" : billing?.status === "past_due" ? "warn" : ""}`}>
             <span>{notice}</span>
@@ -208,6 +242,9 @@ function Shell() {
             <Route path="/account" element={<Account />} />
             <Route path="/learners" element={<Learners />} />
             <Route path="/learners/:id" element={<LearnerDetail />} />
+            <Route path="/admissions" element={<Admissions />} />
+            <Route path="/senior" element={<Senior />} />
+            <Route path="/welfare" element={<Welfare />} />
             <Route path="/payments" element={<Payments />} />
             <Route path="/receipts/:id" element={<Receipt />} />
             <Route path="/fees" element={<Fees />} />
@@ -227,6 +264,7 @@ function Shell() {
             <Route path="/payroll" element={<Payroll />} />
             <Route path="/expenses" element={<Expenses />} />
             <Route path="/bank" element={<BankRec />} />
+            <Route path="/assets" element={<Assets />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/transport" element={<Transport />} />
             <Route path="/boarding" element={<Boarding />} />
@@ -252,6 +290,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/platform/*" element={<Platform />} />
+      <Route path="/apply/:slug" element={<Apply />} />
       <Route path="/login" element={me ? <Navigate to="/" /> : <Login />} />
       <Route path="/*" element={!me ? <Navigate to="/login" /> : me.active.role === "learner" ? <LearnerApp /> : me.active.role === "parent" ? <ParentApp /> : <Shell />} />
     </Routes>

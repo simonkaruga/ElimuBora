@@ -9,6 +9,7 @@ export default function Login() {
   const { signIn } = useAuth();
   const [mode, setMode] = useState<Mode>("parent");
   const [err, setErr] = useState<string | null>(null);
+  const [bye, setBye] = useState(() => !!sessionStorage.getItem("eb_bye"));
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState<Json | null>(null);
   const [mfaToken, setMfaToken] = useState<string | null>(null);
@@ -16,6 +17,8 @@ export default function Login() {
   const wrap = (fn: () => Promise<void>) => async (e: FormEvent) => {
     e.preventDefault();
     setErr(null);
+    setBye(false);
+    sessionStorage.removeItem("eb_bye"); // not on load: the page can load twice on the way here
     setBusy(true);
     try {
       await fn();
@@ -57,6 +60,7 @@ export default function Login() {
             </>
           ) : (
             <>
+              {bye && <Alert tone="info">Your session has ended. Sign in again to continue.</Alert>}
               <div className="seg" style={{ alignSelf: "flex-start" }}>
                 <button className={mode === "parent" ? "on" : ""} onClick={() => setMode("parent")}>Parent</button>
                 <button className={mode === "learner" ? "on" : ""} onClick={() => setMode("learner")}>Learner</button>

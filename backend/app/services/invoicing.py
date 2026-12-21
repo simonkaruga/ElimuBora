@@ -1,11 +1,11 @@
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..models import (Discount, Enrollment, FeeStructure, Invoice, InvoiceLine, Learner, LearnerOptionalItem,
                       Term)
-from . import balances, ledger
+from . import balances, etims, ledger
 from ..util import next_number
 
 
@@ -27,6 +27,7 @@ def create_invoice(db: Session, tenant_id: int, learner_id: int, lines: list[tup
     db.flush()
     ledger.post_invoice(db, inv)
     balances.reallocate(db, learner_id)
+    etims.queue_invoice(db, inv)
     return inv
 
 
@@ -74,6 +75,8 @@ def term_lines(db: Session, learner: Learner, structure: FeeStructure, term_id: 
 
 def generate_term_invoices(db: Session, tenant_id: int, term_id: int, grade_id: int | None = None) -> dict:
     """Bill every active learner for the term. Safe to run again: learners already billed are skipped."""
+    # two people (or a double click) generating at once: the second waits, then finds everyone billed
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"invoice:{tenant_id}:{term_id}"})
     term = db.get(Term, term_id)
     structures = {s.grade_id: s for s in db.scalars(
         select(FeeStructure).where(FeeStructure.tenant_id == tenant_id, FeeStructure.term_id == term_id))}
@@ -110,3 +113,4 @@ def void_invoice(db: Session, invoice: Invoice, reason: str) -> None:
     invoice.memo = f"{invoice.memo or ''} [VOID: {reason}]".strip()
     ledger.reverse(db, invoice.tenant_id, "invoice", invoice.id, date.today(), f"Void invoice {invoice.number}")
     balances.reallocate(db, invoice.learner_id)
+    etims.queue_credit(db, invoice)

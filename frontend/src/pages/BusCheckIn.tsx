@@ -112,6 +112,7 @@ function Trip({ id, way, day, onBack }: { id: number; way: Way; day: string; onB
       <Card title={`${t.route} · ${WAY[way]}`} actions={t.finished_at ? <Badge tone="green">finished {clock(t.finished_at)}</Badge> : undefined}>
         <div className="stack">
           <div className="muted small">{t.vehicle || "No vehicle"}{t.driver ? ` · ${t.driver}` : ""}{t.capacity ? ` · ${t.capacity} seats` : ""}</div>
+          {!t.finished_at && day === today() && <ShareLocation route={id} way={way} />}
           {(offline || waiting) && <Alert tone="warn">No connection. Checks are kept on this phone and sent when it returns. Messages to parents go out then, if it is within the hour.</Alert>}
           {t.learners.length === 0 && <Empty>No one rides this trip.</Empty>}
           {groups.map(([name, ls]) => (
@@ -139,6 +140,37 @@ function Trip({ id, way, day, onBack }: { id: number; way: Way; day: string; onB
         <div className="stack tight"><p className="muted" style={{ margin: 0 }}>A learner who is not on this route but is riding today.</p><LearnerPicker value={extra} onChange={setExtra} autoFocus /></div>
       </Modal>}
     </>
+  );
+}
+
+const SHARE_KEY = "eb_bus_share";
+const EVERY_MS = 45_000;
+
+/** While this trip screen is open, send where the phone is so parents can see the bus. Off until turned on. */
+function ShareLocation({ route, way }: { route: number; way: Way }) {
+  const [on, setOn] = useState(() => localStorage.getItem(SHARE_KEY) === "1");
+  const [state, setState] = useState<string>("");
+  useEffect(() => {
+    localStorage.setItem(SHARE_KEY, on ? "1" : "0");
+    if (!on) { setState(""); return; }
+    if (!("geolocation" in navigator)) { setState("This phone cannot share its location."); return; }
+    let last = 0, sending = false;
+    const id = navigator.geolocation.watchPosition((p) => {
+      if (sending || Date.now() - last < EVERY_MS) return;
+      sending = true;
+      api("/ops/bus/location", { body: { route_id: route, direction: way, lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy) } })
+        .then(() => { last = Date.now(); setState(`Parents can see the bus · sent ${clock(new Date().toISOString())}`); })
+        .catch((e) => setState(e.message))
+        .finally(() => { sending = false; });
+    }, (e) => setState(e.code === e.PERMISSION_DENIED ? "Location is blocked for this site in the phone's settings." : "Waiting for the phone's location…"),
+    { enableHighAccuracy: true, maximumAge: 30_000, timeout: 60_000 });
+    return () => navigator.geolocation.clearWatch(id);
+  }, [on, route, way]);
+  return (
+    <div className="row wrap" style={{ gap: 8 }}>
+      <label className="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> Share the bus's location with parents while this screen is open</label>
+      {state && <span className="muted small">{state}</span>}
+    </div>
   );
 }
 

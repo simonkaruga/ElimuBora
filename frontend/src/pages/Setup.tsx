@@ -34,7 +34,7 @@ function School() {
   const { data } = useApi("/setup/school");
   const [f, setF] = useState<Json | null>(null);
   const { busy, run } = useAction();
-  useEffect(() => { if (data) setF({ ...data, reminder_template: data.settings.reminder_template || "", absence_template: data.settings.absence_template || "" }); }, [data]);
+  useEffect(() => { if (data) setF({ ...data, reminder_template: data.settings.reminder_template || "", absence_template: data.settings.absence_template || "", kra_pin: data.settings.kra_pin || "" }); }, [data]);
   if (!f) return <Loading />;
   const admin = can(me, "director", "principal");
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -42,7 +42,7 @@ function School() {
     <div className="grid g2">
       <Card title="Profile" actions={admin && <button className="btn sm primary" disabled={busy} onClick={() => run(() => api("/setup/school", { method: "PATCH", body: {
         name: f.name, county: f.county, uic: f.uic, mpesa_shortcode: f.mpesa_shortcode, sms_sender_id: f.sms_sender_id, phone: f.phone, email: f.email, address: f.address,
-        settings: { reminder_template: f.reminder_template, absence_template: f.absence_template } } }), "Saved").then(refresh)}>Save</button>}>
+        settings: { reminder_template: f.reminder_template, absence_template: f.absence_template, kra_pin: f.kra_pin.trim().toUpperCase() } } }), "Saved").then(refresh)}>Save</button>}>
         <div className="form">
           <Field label="School name"><input value={f.name || ""} onChange={set("name")} disabled={!admin} /></Field>
           <div className="form cols">
@@ -50,6 +50,7 @@ function School() {
             <Field label="KEMIS institution code (UIC)"><input value={f.uic || ""} onChange={set("uic")} disabled={!admin} /></Field>
             <Field label="SMS sender ID"><input value={f.sms_sender_id || ""} onChange={set("sms_sender_id")} disabled={!admin} /></Field>
             <Field label="County"><input value={f.county || ""} onChange={set("county")} disabled={!admin} /></Field>
+            <Field label="KRA PIN" hint="Suppliers quote it on eTIMS invoices"><input value={f.kra_pin || ""} onChange={set("kra_pin")} disabled={!admin} maxLength={11} /></Field>
             <Field label="Phone"><input value={f.phone || ""} onChange={set("phone")} disabled={!admin} /></Field>
             <Field label="Email"><input value={f.email || ""} onChange={set("email")} disabled={!admin} /></Field>
           </div>
@@ -58,6 +59,8 @@ function School() {
           <Field label="Absence SMS" hint="{learner} {date} {school}"><textarea value={f.absence_template} onChange={set("absence_template")} disabled={!admin} /></Field>
         </div>
       </Card>
+      <ClaudeCard admin={admin} settings={data.settings} onSaved={refresh} />
+      <EtimsCard admin={admin} />
       <div className="stack">
         <Card title="M-Pesa go-live">
           <ol className="small" style={{ paddingLeft: 18, margin: 0, lineHeight: 1.8 }}>
@@ -186,7 +189,8 @@ function Staff() {
       <Card pad={false} title="Staff accounts">
         <table><tbody>{data.map((s: Json) => (
           <tr key={s.membership_id} style={!s.is_active ? { opacity: 0.5 } : undefined}><td><strong>{s.full_name}</strong><div className="muted small">{s.phone} {s.email}</div></td><td><Badge>{s.role}</Badge></td>
-            <td className="num">{admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${s.full_name}'s access?`) && run(() => api(`/setup/staff/${s.membership_id}/deactivate`, { method: "POST" }), "Access removed").then(reload)}>Remove</button>}</td></tr>
+            <td className="num">{admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost" title="End their session on every device, e.g. when a phone is lost" onClick={() => confirm(`Sign ${s.full_name} out on every device? They can sign in again.`) && run(() => api(`/setup/staff/${s.membership_id}/sign-out`, { method: "POST" }), "Signed out everywhere")}>Sign out</button>}
+              {admin && s.is_active && s.user_id !== me!.user.id && <button className="btn sm ghost danger" onClick={() => confirm(`Remove ${s.full_name}'s access?`) && run(() => api(`/setup/staff/${s.membership_id}/deactivate`, { method: "POST" }), "Access removed").then(reload)}>Remove</button>}</td></tr>
         ))}</tbody></table>
       </Card>
       {admin && (
@@ -199,7 +203,7 @@ function Staff() {
             </div>
             <Field label="Email (optional)"><input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
             <Field label="Temporary password" hint="At least 8 characters"><input value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
-            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), "Staff added").then(() => { setF({ full_name: "", phone: "", email: "", role: "teacher", password: "" }); reload(); })}>Add</button>
+            <button className="btn primary" disabled={busy || !f.full_name || !f.phone || f.password.length < 8} onClick={() => run(() => api("/setup/staff", { body: { ...f, email: f.email || null } }), (r: Json) => r.own_password ? "Added. They already have an ElimuBora account, so they sign in with their own password (or “Forgot password”), not this one." : "Staff added").then(() => { setF({ full_name: "", phone: "", email: "", role: "teacher", password: "" }); reload(); })}>Add</button>
           </div>
         </Card>
       )}
@@ -371,5 +375,67 @@ function PayElimuBora({ owed, phone: mine, onClose, onDone }: { owed: number; ph
           <button className="btn sm" disabled={busy} onClick={() => simulate(false)}>Simulate cancel</button></div>}
       </div>
     </Modal>
+  );
+}
+
+/** Whether Claude helps this school, what it is used for, and what is sent. */
+function ClaudeCard({ admin, settings, onSaved }: { admin: boolean; settings: Json; onSaved: () => void }) {
+  const { data, reload } = useApi("/setup/ai");
+  const { busy, run } = useAction();
+  if (!data) return null;
+  const on = !settings.ai_off;
+  const toggle = () => run(() => api("/setup/school", { method: "PATCH", body: { settings: { ai_off: on } } }), on ? "Claude turned off" : "Claude turned on").then(() => { reload(); onSaved(); });
+  return (
+    <Card title={<>Claude <span className="muted small" style={{ fontWeight: 400 }}>· AI help</span></>}
+      actions={data.configured && admin && <button className="btn sm" disabled={busy} onClick={toggle}>{on ? "Turn off" : "Turn on"}</button>}>
+      <div className="stack tight small">
+        {!data.configured ? <Alert tone="info">Not set up on this server, so ElimuBora uses its built-in rules. Whoever runs your server can add a Claude API key (ELIMU_AI_API_KEY).</Alert>
+          : <div>{on ? <Badge tone="green">on</Badge> : <Badge>off</Badge>} <span className="muted">{data.calls_today} of {data.daily_limit} requests used today</span></div>}
+        <div>When on, Claude helps with:</div>
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          <li>Ask the data: understanding questions in English, Kiswahili or Sheng</li>
+          <li>Report-card comments: a draft the class teacher edits and approves</li>
+          <li>Quiz questions: drafts a teacher checks before saving</li>
+          <li>The parent assistant: understanding messages its keywords miss</li>
+        </ul>
+        <div className="muted">Claude is sent class, subject and score figures, never a learner's name, admission number or phone number. The assistant sends the parent's message text only. If Claude is off or unavailable, each of these falls back to the built-in rules.</div>
+      </div>
+    </Card>
+  );
+}
+
+const TAX: [string, string][] = [["A", "A · Exempt (school fees)"], ["B", "B · VAT 16%"], ["C", "C · Zero-rated"], ["D", "D · Not VAT"], ["E", "E · VAT 8%"]];
+
+/** KRA eTIMS: each fee invoice signed by KRA, and a credit note for each one voided. */
+function EtimsCard({ admin }: { admin: boolean }) {
+  const { data, reload, setData } = useApi("/etims/settings");
+  const [f, setF] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  if (!data) return null;
+  const form = f || { on: data.on, tin: data.tin || "", bhf_id: data.bhf_id, device_serial: data.device_serial || "", tax_code: data.tax_code, item_class_code: data.item_class_code || "" };
+  const set = (k: string) => (e: { target: { value: string } }) => setF({ ...form, [k]: e.target.value });
+  const save = (on: boolean) => run(() => api("/etims/settings", { method: "PUT", body: { ...form, on, tin: form.tin.trim().toUpperCase(), device_serial: form.device_serial || null, item_class_code: form.item_class_code || null } }),
+    on ? "eTIMS on: new invoices go to KRA" : "Saved").then((x) => { if (x) { setData(x); setF(null); } });
+  return (
+    <Card title={<>KRA eTIMS <span className="muted small" style={{ fontWeight: 400 }}>· signed fee invoices</span></>}
+      actions={data.queued > 0 && <button className="btn sm" disabled={busy} onClick={() => run(() => api("/etims/send", { method: "POST" }), (x: Json) => `${x.signed} signed`).then(reload)}>Send waiting now</button>}>
+      <div className="stack tight small">
+        {data.env === "simulate" && <Alert tone="info">eTIMS is simulated on this server: invoices are numbered and signed here, not by KRA. Whoever runs the server sets ELIMU_ETIMS_ENV.</Alert>}
+        <div>{data.on ? <Badge tone="green">on</Badge> : <Badge>off</Badge>} <span className="muted">{data.signed} signed{data.queued ? `, ${data.queued} waiting` : ""}{data.cu_id ? ` · device ${data.cu_id}` : ""}</span></div>
+        {data.error && <Alert tone="warn">Waiting since {date(data.oldest_waiting)}: {data.error}. It is tried again on its own; invoices stay in order.</Alert>}
+        <div className="grid g2">
+          <Field label="School KRA PIN"><input value={form.tin} onChange={set("tin")} disabled={!admin} maxLength={11} placeholder="P051234567X" /></Field>
+          <Field label="Branch" hint="00 unless KRA gave the school branches"><input value={form.bhf_id} onChange={set("bhf_id")} disabled={!admin} maxLength={2} /></Field>
+          <Field label="Device serial" hint="From KRA when the school applied for eTIMS (OSCU)"><input value={form.device_serial} onChange={set("device_serial")} disabled={!admin} /></Field>
+          <Field label="Tax on fees"><select value={form.tax_code} onChange={set("tax_code")} disabled={!admin}>{TAX.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+          <Field label="Item classification code" hint="The code KRA lists for education services"><input value={form.item_class_code} onChange={set("item_class_code")} disabled={!admin} /></Field>
+        </div>
+        <div className="muted">Each new fee invoice (not opening balances) gets the next eTIMS number and is sent to KRA in order. A voided invoice is cancelled with a credit note. If KRA is down, invoices wait and are sent when it is back.</div>
+        {admin && <div className="row wrap" style={{ gap: 8 }}>
+          {!data.on ? <button className="btn primary" disabled={busy || !form.tin} onClick={() => save(true)}>Turn on</button>
+            : <><button className="btn primary" disabled={busy || !f} onClick={() => save(true)}>Save</button><button className="btn" disabled={busy} onClick={() => confirm("Stop sending new invoices to KRA? Invoices already waiting are still sent.") && save(false)}>Turn off</button></>}
+        </div>}
+      </div>
+    </Card>
   );
 }

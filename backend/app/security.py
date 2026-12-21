@@ -22,12 +22,13 @@ def verify_password(password: str, hashed: str | None) -> bool:
     return bool(hashed) and pwd.verify(password, hashed)
 
 
-def make_token(user_id: int, membership_id: int | None, lifetime: timedelta, scope: str | None = None,
+def make_token(user, membership_id: int | None, lifetime: timedelta, scope: str | None = None,
                amr: str | None = None) -> str:
-    """amr says how the person proved who they are: pwd, mfa (password + authenticator), otp (SMS code), pin
+    """The token carries the user's session_version (sv): raising that number signs out every device.
+    amr says how the person proved who they are: pwd, mfa (password + authenticator), otp (SMS code), pin
     (learner). deps.allowed_roles() decides which roles each may open."""
     now = datetime.now(timezone.utc)
-    payload = {"sub": str(user_id), "mid": membership_id, "iat": now, "exp": now + lifetime}
+    payload = {"sub": str(user.id), "sv": user.session_version or 0, "mid": membership_id, "iat": now, "exp": now + lifetime}
     if scope:  # e.g. "platform", "pick", "mfa": such a token never opens a school by itself
         payload["scope"] = scope
     if amr:

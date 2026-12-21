@@ -11,7 +11,7 @@ from ..db import set_tenant
 from ..deps import ADMIN, STAFF, Ctx, get_ctx, require
 from ..models import (AttendanceRecord, Branch, Enrollment, Exam, FeeStructure, Grade, Guardian, Invoice, Learner,
                       LearnerGuardian, Mark, Membership, Payment, QuizAttempt, Stream, Subject, Submission, Term)
-from ..services import balances
+from ..services import ai, balances
 from ..util import audit, kes
 
 router = APIRouter(tags=["insights"])
@@ -132,7 +132,7 @@ def run_query(ctx: Ctx, f: QueryIn) -> list[dict]:
 
 SUBJECT_WORDS = {"maths?": "MAT", "hesabu": "MAT", "hisabati": "MAT", "kiingereza": "ENG", "science": "ISC",
                  "sayansi": "ISC", "social": "SST", "computer": "CMP", "cre": "CRE", "biology": "BIO"}
-NUM = r"(\d[\d,]*(?:\.\d+)?)\s*(k|elfu)?"
+NUM = r"(\d[\d,]*(?:\.\d+)?)\s*(?:(k|elfu)\b)?"
 
 
 def _num(s: str, k: str | None) -> float:
@@ -215,14 +215,80 @@ class AskIn(BaseModel):
     question: str = Field(min_length=3, max_length=300)
 
 
+def describe(ctx: Ctx, f: QueryIn) -> list[str]:
+    """What a set of filters means, in words, from the filters themselves (not from whoever chose them)."""
+    said = []
+    if f.grade_id:
+        g = ctx.db.get(Grade, f.grade_id)
+        st = ctx.db.get(Stream, f.stream_id) if f.stream_id else None
+        said.append(f"{g.name} {st.name}" if st else g.name)
+    subject = ctx.db.get(Subject, f.subject_id).name if f.subject_id else None
+    what = f"{subject} score" if subject else "mean score"
+    if f.score_below is not None:
+        said.append(f"{what} below {f.score_below:g}%")
+    if f.score_above is not None:
+        said.append(f"{what} above {f.score_above:g}%")
+    if subject and f.score_below is None and f.score_above is None:
+        said.append(subject)
+    if f.attendance_below is not None:
+        said.append(f"attendance below {f.attendance_below:g}% (last 30 days)")
+    if f.balance_above_cents is not None:
+        said.append(f"owing more than {kes(f.balance_above_cents)}" if f.balance_above_cents else "owing fees")
+    if f.no_payment_days:
+        said.append(f"no payment in {f.no_payment_days} days")
+    if f.gender:
+        said.append("girls" if f.gender == "female" else "boys")
+    if f.boarders is not None:
+        said.append("boarders" if f.boarders else "day scholars")
+    return said
+
+
+def _pct(v: float | None) -> float | None:
+    return None if v is None else min(max(float(v), 0.0), 100.0)
+
+
+def claude_question(ctx: Ctx, text: str) -> QueryIn | None:
+    """Claude chooses filters from the school's own grade, stream and subject names; the database does the rest."""
+    if not ai.available(ctx.db, ctx.tenant):
+        return None
+    grades = list(ctx.db.scalars(select(Grade).where(Grade.tenant_id == ctx.tenant_id).order_by(Grade.id)))
+    streams = list(ctx.db.scalars(select(Stream).where(Stream.tenant_id == ctx.tenant_id)))
+    subjects = list(ctx.db.scalars(select(Subject).where(Subject.tenant_id == ctx.tenant_id)))
+    got = ai.ask_filters(ctx.db, ctx.tenant, text, [g.name for g in grades], [s.name for s in streams],
+                         [s.name for s in subjects])
+    if got is None or not got.understood:
+        return None
+    by = lambda rows, name: next((r for r in rows if name and r.name.strip().lower() == name.strip().lower()), None)  # noqa: E731
+    f = QueryIn(gender=got.gender, boarders=got.boarders)
+    if g := by(grades, got.grade):
+        f.grade_id = g.id
+        if st := by([s for s in streams if s.grade_id == g.id], got.stream):
+            f.stream_id = st.id
+    if sub := by(subjects, got.subject) or next((s for s in subjects if got.subject and
+                                                 s.code.lower() == got.subject.strip().lower()), None):
+        f.subject_id = sub.id
+    f.score_below, f.score_above, f.attendance_below = (_pct(got.score_below), _pct(got.score_above),
+                                                        _pct(got.attendance_below))
+    if got.balance_above_kes is not None:
+        f.balance_above_cents = max(int(got.balance_above_kes * 100), 0)
+    if got.no_payment_days:
+        f.no_payment_days = min(max(int(got.no_payment_days), 1), 3650)
+    return f
+
+
 @router.post("/api/insights/ask")
 def ask(body: AskIn, ctx: Ctx = Depends(require(*STAFF))):
-    f, said = parse_question(ctx, body.question)
+    f, by = claude_question(ctx, body.question), "claude"
+    ctx.db.commit()  # the usage count
+    said = describe(ctx, f) if f else []
+    if not said:
+        (f, said), by = parse_question(ctx, body.question), "rules"
     if not said:
         raise HTTPException(422, "I could not find a class, subject, score, fee or attendance filter in that. "
                                  "Try: 'Grade 6 below 40% in maths' or 'learners owing over KES 10,000'.")
     rows = run_query(ctx, f)
-    return {"understood": said, "filters": f.model_dump(exclude_none=True), "count": len(rows), "learners": rows,
+    return {"understood": said, "by": by, "filters": f.model_dump(exclude_none=True), "count": len(rows),
+            "learners": rows,
             "total_balance_cents": sum(max(r["balance_cents"], 0) for r in rows)}
 
 

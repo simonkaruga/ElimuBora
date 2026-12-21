@@ -64,7 +64,7 @@ def test_every_api_path_is_placed_in_a_plan_on_purpose():
     """A new router must be added here (every plan) or to billing.RULES, so nothing paid slips out for free."""
     in_every_plan = ("auth", "setup", "learners", "attendance", "academics", "messages", "parent", "dashboard",
                      "audit", "export", "onboarding", "jobs", "subscription", "platform", "health", "ussd", "sms",
-                     "whatsapp", "mpesa")
+                     "whatsapp", "mpesa", "errors", "admissions", "senior", "welfare", "etims")
     loose = {p for p in app.openapi()["paths"]
              if billing.feature_for(p.replace("{learner_id}", "1").replace("{exam_id}", "1")) is None
              and p.split("/")[2] not in in_every_plan}
@@ -222,10 +222,12 @@ def test_a_school_cannot_lift_its_own_suspension(school, client):
     admin.patch(f"/api/platform/schools/{tenant_id(school)}", {"status": "suspended"})
     assert status(school, "/api/setup/school", "PATCH", json={"settings": {"platform_status": "active"}}) == 402
     admin.patch(f"/api/platform/schools/{tenant_id(school)}", {"status": "active"})
-    school.patch("/api/setup/school", {"settings": {"platform_status": "churned", "require_mfa": True, "motto": "x"}})
+    school.patch("/api/setup/school", {"settings": {"platform_status": "churned", "require_mfa": True, "motto": "x",
+                                                    "reminder_template": "Pay {balance}"}})
     with SessionLocal() as db:
         st = db.get(Tenant, tenant_id(school)).settings
-    assert st["platform_status"] == "active" and "require_mfa" not in st and st["motto"] == "x"
+    assert st["platform_status"] == "active" and "require_mfa" not in st and "motto" not in st
+    assert st["reminder_template"] == "Pay {balance}"
     assert status(school, "/api/setup/school", "PATCH",
                   json={"mpesa_shortcode": get_settings().platform_paybill}) == 422
 

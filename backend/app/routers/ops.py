@@ -559,7 +559,7 @@ def _move(ctx: Ctx, i: StockItem, kind: str, qty: float, value: int, **kw) -> St
 
 @router.post("/stock/{item_id}/receive")
 def receive(item_id: int, body: ReceiveIn, ctx: Ctx = Depends(require(*STORES))):
-    i = ctx.get(StockItem, item_id)
+    i = ctx.get(StockItem, item_id, lock=True)
     when = body.move_date or date.today()
     if bool(body.supplier_id) == bool(body.paid_from):
         raise HTTPException(422, "Either pick the supplier (on credit) or say how it was paid for, not both")
@@ -588,7 +588,7 @@ def receive(item_id: int, body: ReceiveIn, ctx: Ctx = Depends(require(*STORES)))
 
 @router.post("/stock/{item_id}/issue")
 def issue(item_id: int, body: IssueIn, ctx: Ctx = Depends(require(*STORES))):
-    i = ctx.get(StockItem, item_id)
+    i = ctx.get(StockItem, item_id, lock=True)
     if body.qty > i.qty_on_hand + 1e-9:
         raise HTTPException(422, f"Only {i.qty_on_hand:g} {i.unit} in store")
     if body.vote_head_id:
@@ -612,7 +612,7 @@ def issue(item_id: int, body: IssueIn, ctx: Ctx = Depends(require(*STORES))):
 @router.post("/stock/{item_id}/count")
 def stock_count(item_id: int, body: CountIn, ctx: Ctx = Depends(require(*STORES))):
     """Record a physical count. The difference is written off (or back) at average cost."""
-    i = ctx.get(StockItem, item_id)
+    i = ctx.get(StockItem, item_id, lock=True)
     diff = round(body.counted_qty - i.qty_on_hand, 6)
     if abs(diff) < 1e-9:
         return item_out(i)

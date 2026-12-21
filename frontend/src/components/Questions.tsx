@@ -107,13 +107,15 @@ export function Bank({ grade, canEdit }: { grade: string; canEdit: boolean }) {
   const [f, setF] = useState<Filter>({ topic: "", difficulty: "", search: "" });
   const [edit, setEdit] = useState<Json | null>(null);
   const { data, error, reload } = useBank(subject, grade, f);
+  const { data: claude } = useApi(canEdit ? "/setup/ai" : null);
+  const [drafting, setDrafting] = useState(false);
   const { run } = useAction();
   if (!lk) return <Loading />;
   const name = (list: { id: number; name: string }[], id: number | null) => list.find((x) => x.id === id)?.name;
   const del = (q: Json) => confirm("Remove this question from the bank? Quizzes that use it keep their copy.") && run(() => api(`/lms/bank/${q.id}`, { method: "DELETE" }), "Removed").then(() => reload());
   return (
     <>
-      <Card pad={false} title={data ? `Question bank · ${data.total}` : "Question bank"} actions={canEdit && <button className="btn primary sm" onClick={() => setEdit({ subject_id: subject, grade_id: grade, topic: f.topic, difficulty: "medium" })}>Add question</button>}>
+      <Card pad={false} title={data ? `Question bank · ${data.total}` : "Question bank"} actions={canEdit && <>{claude?.configured && <button className="btn sm" onClick={() => setDrafting(true)}>Draft with Claude</button>}<button className="btn primary sm" onClick={() => setEdit({ subject_id: subject, grade_id: grade, topic: f.topic, difficulty: "medium" })}>Add question</button></>}>
         <div className="toolbar" style={{ padding: "12px 20px" }}>
           <select aria-label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); setF({ ...f, topic: "" }); }}><option value="">All subjects</option>{lk.subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
           <Filters f={f} setF={setF} topics={data?.topics || []} />
@@ -131,6 +133,7 @@ export function Bank({ grade, canEdit }: { grade: string; canEdit: boolean }) {
         )}
         {data?.total > data?.questions.length && <p className="muted small" style={{ padding: "0 20px" }}>Showing the newest {data.questions.length}. Filter to see others.</p>}
       </Card>
+      {drafting && <DraftBank start={{ subject_id: subject, grade_id: grade, topic: f.topic }} claude={claude} onClose={() => setDrafting(false)} onSaved={() => { reload(); setDrafting(false); }} />}
       {edit && <EditBank q={edit} topics={data?.topics || []} onClose={() => setEdit(null)} onSaved={(again) => { reload(); if (again) setEdit({ ...again }); else setEdit(null); }} />}
     </>
   );
@@ -154,6 +157,52 @@ function EditBank({ q: start, topics, onClose, onSaved }: { q: Json; topics: str
           <Field label="Difficulty"><select value={m.difficulty} onChange={(e) => setM({ ...m, difficulty: e.target.value })}><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></Field>
         </div>
         <QuestionEditor q={q} set={(p) => setQ({ ...q, ...p })} />
+      </div>
+    </Modal>
+  );
+}
+
+/** Claude drafts questions; the teacher edits them, unticks any they do not want, and saves the rest. */
+function DraftBank({ start, claude, onClose, onSaved }: { start: Json; claude: Json; onClose: () => void; onSaved: () => void }) {
+  const lk = useLookups()!;
+  const [m, setM] = useState({ subject_id: String(start.subject_id || ""), grade_id: String(start.grade_id || ""), topic: start.topic || "", count: "5", kind: "", difficulty: "medium", lang: "en" });
+  const [drafts, setDrafts] = useState<{ q: Q; keep: boolean }[] | null>(null);
+  const [dropped, setDropped] = useState(0);
+  const { busy, run } = useAction();
+  const meta = { subject_id: Number(m.subject_id), grade_id: m.grade_id ? Number(m.grade_id) : null, topic: m.topic.trim(), difficulty: m.difficulty };
+  const draft = () => run(() => api("/lms/bank/generate", { body: { ...meta, count: Number(m.count), kind: m.kind || null, lang: m.lang } }))
+    .then((r) => { if (r) { setDrafts(r.questions.map((q: Json) => ({ q: toForm(q), keep: true }))); setDropped(r.dropped); } });
+  const kept = drafts?.filter((d) => d.keep && d.q.prompt.trim()) || [];
+  const save = () => run(async () => { for (const d of kept) await api("/lms/bank", { body: { ...toApi(d.q), ...meta } }); return kept.length; }, `${kept.length} question(s) saved`).then((r) => r !== undefined && onSaved());
+  const set = (i: number, patch: Partial<{ q: Q; keep: boolean }>) => setDrafts(drafts!.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  const off = !claude?.available;
+  return (
+    <Modal wide title="Draft questions with Claude" onClose={onClose} footer={drafts ? <><button className="btn" disabled={busy} onClick={() => setDrafts(null)}>Start again</button><button className="btn primary" disabled={busy || !kept.length} onClick={save}>Save {kept.length} to the bank</button></> : <button className="btn primary" disabled={busy || off || !m.subject_id || m.topic.trim().length < 2} onClick={draft}>{busy ? "Drafting…" : "Draft questions"}</button>}>
+      <div className="stack">
+        {off && <Alert tone="warn">{!claude?.school_on ? "Your school has turned Claude off. A director can turn it on in Setup > School." : `Your school has used today's ${claude?.daily_limit} Claude requests. Try again tomorrow.`}</Alert>}
+        {!drafts ? (
+          <>
+            <p className="muted small" style={{ margin: 0 }}>Claude is sent the subject, grade and topic only. Check every question and answer before you save it: drafts can be wrong.</p>
+            <div className="form cols">
+              <Field label="Subject / learning area"><select value={m.subject_id} onChange={(e) => setM({ ...m, subject_id: e.target.value })}><option value="">Choose…</option>{lk.subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+              <Field label="Grade"><select value={m.grade_id} onChange={(e) => setM({ ...m, grade_id: e.target.value })}><option value="">Any grade</option>{lk.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
+              <Field label="Topic" hint="As in the scheme of work, e.g. Fractions, Mixtures, Insha"><input value={m.topic} maxLength={120} onChange={(e) => setM({ ...m, topic: e.target.value })} /></Field>
+              <Field label="How many"><select value={m.count} onChange={(e) => setM({ ...m, count: e.target.value })}>{[3, 5, 8, 10, 15].map((n) => <option key={n}>{n}</option>)}</select></Field>
+              <Field label="Kind"><select value={m.kind} onChange={(e) => setM({ ...m, kind: e.target.value })}><option value="">A mix</option>{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+              <Field label="Difficulty"><select value={m.difficulty} onChange={(e) => setM({ ...m, difficulty: e.target.value })}><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></Field>
+              <Field label="Language"><select value={m.lang} onChange={(e) => setM({ ...m, lang: e.target.value })}><option value="en">English</option><option value="sw">Kiswahili</option></select></Field>
+            </div>
+          </>
+        ) : (
+          <>
+            {dropped > 0 && <Alert tone="info">{dropped} draft(s) did not hold together (for example, the answer was not one of the options) and were left out.</Alert>}
+            {drafts.length === 0 && <Empty>No usable drafts. Try a narrower topic.</Empty>}
+            {drafts.map((d, i) => (
+              <QuestionEditor key={i} q={d.q} set={(p) => set(i, { q: { ...d.q, ...p } })} title={`Question ${i + 1}`}
+                extra={<label className="row small"><input type="checkbox" checked={d.keep} onChange={(e) => set(i, { keep: e.target.checked })} /> Keep</label>} />
+            ))}
+          </>
+        )}
       </div>
     </Modal>
   );

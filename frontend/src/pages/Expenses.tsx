@@ -123,7 +123,7 @@ function Bills() {
   const { data: suppliers } = useApi("/accounting/suppliers");
   const { data: orders } = useApi("/accounting/orders?status=approved");
   const [payBill, setPayBill] = useState<Json | null>(null);
-  const blank = { supplier_id: "", po_id: "", supplier_ref: "", description: "", account_code: "5199", vote_head_id: "", amount: "", bill_date: today(), due_on: "" };
+  const blank = { supplier_id: "", po_id: "", supplier_ref: "", etims_invoice_no: "", description: "", account_code: "5199", vote_head_id: "", amount: "", bill_date: today(), due_on: "" };
   const { f, bind, reset, setF } = useForm(blank);
   const { busy, run } = useAction();
   const pickPo = (id: string) => {
@@ -138,11 +138,13 @@ function Bills() {
         <Stat k="Owed to suppliers" v={kes(total(data.filter((b: Json) => b.status !== "void"), "balance_cents"))} s={status === "open" ? `${data.length} open bills` : undefined} />
         <Stat k="Overdue" v={kes(total(data.filter((b: Json) => b.overdue), "balance_cents"))} tone={data.some((b: Json) => b.overdue) ? "bad" : undefined} />
       </div>
+      <EtimsCheck />
       <Card title="Enter a supplier's invoice">
         <div className="form cols">
           <Field label="Against an approved LPO/LSO"><select value={f.po_id} onChange={(e) => pickPo(e.target.value)}><option value="">— none —</option>{orders?.map((o: Json) => <option key={o.id} value={o.id}>{o.number} · {o.supplier} · {kes(o.total_cents)}</option>)}</select></Field>
           <Field label="Supplier"><select {...bind("supplier_id")}><option value="">Choose…</option>{suppliers?.map((s: Json) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
           <Field label="Their invoice no."><input {...bind("supplier_ref")} /></Field>
+          <Field label="eTIMS invoice no." hint="Without it KRA does not allow the expense"><input {...bind("etims_invoice_no")} /></Field>
           <Field label="What for"><input {...bind("description")} /></Field>
           <Field label="Expense account"><AccountSelect stock {...bind("account_code")} /></Field>
           <Field label="Vote head"><VoteHeadSelect {...bind("vote_head_id")} /></Field>
@@ -150,7 +152,7 @@ function Bills() {
           <Field label="Invoice date"><input type="date" {...bind("bill_date")} /></Field>
           <Field label="Due" hint="Default 30 days"><input type="date" {...bind("due_on")} /></Field>
           <div style={{ alignSelf: "end" }}><button className="btn primary" disabled={busy || !f.supplier_id || !f.amount || !f.description}
-            onClick={() => run(() => api("/accounting/bills", { body: { supplier_id: Number(f.supplier_id), po_id: f.po_id ? Number(f.po_id) : null, supplier_ref: f.supplier_ref || null, description: f.description, account_code: f.account_code, vote_head_id: f.vote_head_id ? Number(f.vote_head_id) : null, amount_cents: toCents(f.amount), bill_date: f.bill_date, due_on: f.due_on || null } }), (r) => `${r.number} recorded`).then((r) => { if (r) { reset(); reload(); } })}>Record bill</button></div>
+            onClick={() => run(() => api("/accounting/bills", { body: { supplier_id: Number(f.supplier_id), po_id: f.po_id ? Number(f.po_id) : null, supplier_ref: f.supplier_ref || null, etims_invoice_no: f.etims_invoice_no || null, description: f.description, account_code: f.account_code, vote_head_id: f.vote_head_id ? Number(f.vote_head_id) : null, amount_cents: toCents(f.amount), bill_date: f.bill_date, due_on: f.due_on || null } }), (r) => `${r.number} recorded`).then((r) => { if (r) { reset(); reload(); } })}>Record bill</button></div>
         </div>
       </Card>
       <Card pad={false} title="Bills" actions={<select value={status} onChange={(e) => setStatus(e.target.value)}><option value="open">Unpaid</option><option value="paid">Paid</option><option value="void">Void</option><option value="">All</option></select>}>
@@ -158,7 +160,7 @@ function Bills() {
           <div className="table-wrap"><table>
             <thead><tr><th>No.</th><th>Supplier</th><th>For</th><th>Due</th><th className="num">Amount</th><th className="num">Balance</th><th>Status</th><th></th></tr></thead>
             <tbody>{data.map((b: Json) => (
-              <tr key={b.id}><td>{b.number}<div className="muted small">{b.supplier_ref}</div></td><td>{b.supplier}</td><td>{b.description}</td><td className={b.overdue ? "owe" : ""}>{date(b.due_on)}</td>
+              <tr key={b.id}><td>{b.number}<div className="muted small">{b.supplier_ref}</div>{b.status !== "void" && (b.etims_invoice_no ? <div className="muted small">eTIMS {b.etims_invoice_no}</div> : <button className="btn sm ghost" style={{ padding: 0 }} onClick={() => { const no = prompt("Supplier's eTIMS invoice number"); if (no) run(() => api(`/accounting/bills/${b.id}/etims`, { body: { etims_invoice_no: no } }), "Saved").then(reload); }}><span className="owe small">no eTIMS: add</span></button>)}</td><td>{b.supplier}</td><td>{b.description}</td><td className={b.overdue ? "owe" : ""}>{date(b.due_on)}</td>
                 <td className="num">{kes(b.amount_cents)}</td><td className="num">{kes(b.balance_cents)}</td><td><Status s={b.status} /></td>
                 <td className="row">{["unpaid", "part_paid"].includes(b.status) && <button className="btn sm" onClick={() => setPayBill(b)}>Pay</button>}
                   {b.status === "unpaid" && <button className="btn sm ghost" onClick={() => { const reason = prompt("Why void this bill?"); if (reason) run(() => api(`/accounting/bills/${b.id}/void`, { body: { reason } }), "Voided").then(reload); }}>Void</button>}</td></tr>
@@ -290,5 +292,19 @@ function Cash() {
       </Card>
       <Alert tone="info">Petty cash is spent through vouchers paid by "Petty cash". The petty cash book is ledger account 1005 under Books → Cashbook &amp; ledgers.</Alert>
     </div>
+  );
+}
+
+/** Bills this year without the supplier's eTIMS invoice: KRA will not allow them as expenses. */
+function EtimsCheck() {
+  const y = new Date().getFullYear();
+  const { data } = useApi(`/accounting/etims-check?start=${y}-01-01&end=${y}-12-31`);
+  if (!data || (!data.missing.length && !data.suppliers_without_pin.length && data.school_pin)) return null;
+  return (
+    <Alert tone="warn">
+      <strong>eTIMS:</strong> {data.missing.length > 0 && <>{data.missing.length} bill(s) this year worth {kes(data.missing_cents)} have no eTIMS invoice from the supplier, so KRA will not allow them as expenses. Ask the suppliers for one. </>}
+      {data.suppliers_without_pin.length > 0 && <>No KRA PIN for: {data.suppliers_without_pin.map((x: Json) => x.name).join(", ")}. </>}
+      {!data.school_pin && <>Add your school's KRA PIN under Setup › School so suppliers can quote it on their invoices.</>}
+    </Alert>
   );
 }

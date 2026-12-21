@@ -181,7 +181,7 @@ def record_payment(body: PaymentIn, ctx: Ctx = Depends(require(*FINANCE))):
             ctx.db, ctx.tenant_id, amount_cents=body.amount_cents, method=body.method, learner_id=body.learner_id,
             reference=body.reference, payer_name=body.payer_name, payer_phone=body.payer_phone,
             received_at=received, user_id=ctx.user.id, notes=body.notes,
-            in_kind_description=body.in_kind_description, notify=body.send_sms)
+            in_kind_description=body.in_kind_description, notify=body.send_sms, after_void=True)
     except payments.PaymentError as exc:
         _err(exc)
     if not created:
@@ -227,7 +227,7 @@ class AssignIn(BaseModel):
 
 @router.post("/payments/{payment_id}/assign")
 def assign_payment(payment_id: int, body: AssignIn, ctx: Ctx = Depends(require(*FINANCE))):
-    p = ctx.get(Payment, payment_id)
+    p = ctx.get(Payment, payment_id, lock=True)
     ctx.get(Learner, body.learner_id)
     try:
         payments.assign(ctx.db, p, body.learner_id, ctx.user.id, "suggestion" if body.from_suggestion else "manual")
@@ -239,7 +239,7 @@ def assign_payment(payment_id: int, body: AssignIn, ctx: Ctx = Depends(require(*
 
 @router.post("/payments/{payment_id}/void")
 def void_payment(payment_id: int, body: VoidIn, ctx: Ctx = Depends(require("director", "principal", "bursar"))):
-    p = ctx.get(Payment, payment_id)
+    p = ctx.get(Payment, payment_id, lock=True)
     try:
         payments.void(ctx.db, p, body.reason, ctx.user.id)
     except payments.PaymentError as exc:
@@ -258,7 +258,7 @@ class RefundIn(BaseModel):
 
 @router.post("/refunds")
 def refund(body: RefundIn, ctx: Ctx = Depends(require("director", "principal", "bursar"))):
-    ctx.get(Learner, body.learner_id)
+    ctx.get(Learner, body.learner_id, lock=True)  # two refunds at once must not both see the same credit
     try:
         p = payments.refund(ctx.db, ctx.tenant_id, body.learner_id, body.amount_cents, body.method, body.reference,
                             body.reason, ctx.user.id)
@@ -287,13 +287,13 @@ def _norm(h) -> str:
 
 
 @router.post("/statements/import")
-async def import_statement(file: UploadFile = File(...), method: str = Form(...), dry_run: bool = Form(True),
+def import_statement(file: UploadFile = File(...), method: str = Form(...), dry_run: bool = Form(True),
                            ctx: Ctx = Depends(require(*FINANCE))):
     """Import an M-Pesa, bank or eCitizen statement (CSV/XLSX). Already-receipted references are skipped,
     so the same statement can be loaded daily to catch any missed M-Pesa callbacks."""
     if method not in ("mpesa", "bank", "ecitizen"):
         raise HTTPException(422, "method must be mpesa, bank or ecitizen")
-    content = await file.read()
+    content = file.file.read()
     from openpyxl import load_workbook
     if (file.filename or "").lower().endswith(".xlsx"):
         rows = list(load_workbook(io.BytesIO(content), read_only=True, data_only=True).active.iter_rows(values_only=True))
@@ -335,20 +335,21 @@ async def import_statement(file: UploadFile = File(...), method: str = Form(...)
                     when = datetime.combine(_date(str(d).split(" ")[0]), time(12), timezone.utc)
                 except ValueError:
                     when = None
-            account = str(get("account") or "").strip() or None
-            ref = str(ref).strip()
+            text = lambda k, n: str(get(k) or "").strip()[:n] or None  # noqa: E731  (bank narrations can be long)
+            account, ref = text("account", 80), str(ref).strip()[:80]
             learner = wallet.learner_for_ref(ctx.db, ctx.tenant_id, account) if method == "mpesa" else None
             if learner:  # paid to PM + admission number: pocket money
-                _t, created = wallet.from_mpesa(ctx.db, learner, cents, ref, note=f"Paybill {account}",
-                                                user_id=ctx.user.id, notify=not dry_run)
+                with ctx.db.begin_nested():  # a row that fails leaves nothing behind
+                    _t, created = wallet.from_mpesa(ctx.db, learner, cents, ref, note=f"Paybill {account}",
+                                                    user_id=ctx.user.id, notify=not dry_run)
                 result["new" if created else "duplicates"] += 1
                 result["matched"] += created
                 continue
-            p, created = payments.record(ctx.db, ctx.tenant_id, amount_cents=cents, method=method,
-                                         reference=ref, bill_ref=account,
-                                         payer_name=str(get("payer") or "").strip() or None,
-                                         payer_phone=str(get("phone") or "") or None, received_at=when,
-                                         user_id=ctx.user.id, notify=not dry_run)
+            with ctx.db.begin_nested():
+                p, created = payments.record(ctx.db, ctx.tenant_id, amount_cents=cents, method=method,
+                                             reference=ref, bill_ref=account, payer_name=text("payer", 200),
+                                             payer_phone=text("phone", 20), received_at=when,
+                                             user_id=ctx.user.id, notify=not dry_run)
             if not created:
                 result["duplicates"] += 1
             else:
@@ -449,7 +450,7 @@ def send_reminders(body: ReminderIn, ctx: Ctx = Depends(require(*FINANCE))):
         return queued
     template = body.template or (ctx.tenant.settings or {}).get("reminder_template") or \
         "Dear parent, {school} fee balance for {learner} ({adm}) is {balance}."
-    sent = cost = 0
+    sent, cost = jobs.already_sent(ctx)
     preview = []
     for r in rows:
         text = messaging.render(template, school=ctx.tenant.name, learner=r["name"], adm=r["admission_no"],
@@ -462,7 +463,7 @@ def send_reminders(body: ReminderIn, ctx: Ctx = Depends(require(*FINANCE))):
                 cost += messaging.sms_cost(text)
                 sent += 1
                 continue
-            m = messaging.send(ctx.db, ctx.tenant_id, ph, text, kind="reminder", learner_id=r["learner_id"])
+            m = jobs.send_once(ctx, ph, text, kind="reminder", learner_id=r["learner_id"])
             if m:
                 sent += 1
                 cost += m.cost_cents

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, Json, session } from "../api";
 import { useAuth } from "../auth";
+import { SignOutOthers } from "../components/SignOutOthers";
 import { Alert, Badge, Card, Field, Loading, Page, useAction, useApi } from "../components/ui";
 
 /** Password, two-step sign-in and (for directors) the school's sign-in rule. */
@@ -19,11 +20,42 @@ export default function Account() {
         </Alert>
       )}
       <div className="grid g2" style={{ alignItems: "start" }}>
-        {data.can_use_mfa && <TwoStep sec={data} reload={reload} />}
+        {!data.phone_confirmed && <ConfirmPhone phone={me?.user.phone} reload={reload} />}
+        {data.can_use_mfa && data.phone_confirmed && <TwoStep sec={data} reload={reload} />}
         {data.has_password && <ChangePassword />}
+        <Card title="Your devices">
+          <div className="stack">
+            <p className="muted" style={{ margin: 0 }}>Lost a phone, or used a shared computer? This ends your session everywhere except here. Work saved offline on another device is kept there and sent when you sign in on it again.</p>
+            <div><SignOutOthers /></div>
+          </div>
+        </Card>
         {me?.active.role === "director" && <SchoolRule sec={data} reload={reload} />}
       </div>
     </Page>
+  );
+}
+
+/** Until the phone is proved, a password only opens the school it was made in. */
+function ConfirmPhone({ phone, reload }: { phone?: string; reload: () => void }) {
+  const { refresh } = useAuth();
+  const { busy, run } = useAction();
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState("");
+  return (
+    <Card title="Confirm your phone">
+      <div className="stack">
+        <p className="muted" style={{ margin: 0 }}>We will text a code to {phone}. Once it is confirmed, your password also opens your other schools and your parent account, and you can turn on two-step sign-in.</p>
+        {sent && <Field label="Code from the SMS"><input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} /></Field>}
+        <div className="row">
+          {sent && <button className="btn primary" disabled={busy || code.length < 6} onClick={() => run(() => api("/auth/phone/confirm", { body: { code } }), "Phone confirmed").then((r) => { if (r) { reload(); refresh(); } })}>Confirm</button>}
+          <button className={`btn ${sent ? "ghost" : "primary"}`} disabled={busy} onClick={() => run(async () => {
+            const r = await api("/auth/phone/request", { method: "POST" });
+            if (r.debug_code) setCode(r.debug_code);
+            setSent(true);
+          }, "Code sent")}>{sent ? "Send another code" : "Send the code"}</button>
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -121,8 +153,10 @@ function ChangePassword() {
         e.preventDefault();
         run(async () => {
           if (f.new_password !== f.confirm) throw new Error("The two new passwords do not match");
-          await api("/auth/password/change", { body: { current_password: f.current_password, new_password: f.new_password } });
-        }, "Password changed").then((r) => r !== undefined && setF(blank));
+          const r = await api("/auth/password/change", { body: { current_password: f.current_password, new_password: f.new_password } });
+          session.set(r.token);
+          return true;
+        }, "Password changed. Other devices were signed out.").then((r) => r !== undefined && setF(blank));
       }}>
         <Field label="Current password"><input type="password" autoComplete="current-password" value={f.current_password} onChange={set("current_password")} required /></Field>
         <Field label="New password" hint="At least 8 characters, not a common password"><input type="password" autoComplete="new-password" value={f.new_password} onChange={set("new_password")} required minLength={8} /></Field>

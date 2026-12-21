@@ -10,7 +10,9 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_engine(get_settings().database_url, pool_pre_ping=True, future=True)
+# hide_parameters: outside debug, values (names, phones) stay out of logged database errors
+engine = create_engine(get_settings().database_url, pool_pre_ping=True, future=True,
+                       hide_parameters=not get_settings().debug)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

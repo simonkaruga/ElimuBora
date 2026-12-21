@@ -98,6 +98,15 @@ def effective_plan(t: Tenant, today: date | None = None) -> str:
     return "complete" if in_trial(t, today) else plan_code(t)
 
 
+def storage_limit(t: Tenant, today: date | None = None) -> int:
+    """Bytes of uploaded files the school may keep. Going over (after a downgrade) deletes nothing: it only
+    stops new uploads."""
+    mb = t.storage_limit_mb
+    if mb is None:
+        mb = getattr(get_settings(), f"storage_mb_{effective_plan(t, today)}")
+    return mb * 1024 * 1024
+
+
 def allows(t: Tenant, feature: str, today: date | None = None) -> bool:
     return RANK[effective_plan(t, today)] >= RANK[FEATURES[feature][0]]
 
@@ -496,7 +505,9 @@ def sweep(db: Session, today: date | None = None) -> dict:
             reminders += n
             if inv is not None:
                 issued.append(inv.amount_cents)
-        except Exception:
+        except Exception as exc:
+            from . import errors
             log.exception("billing sweep failed for school %s", tid)
+            errors.record("worker", exc, "billing sweep", tid)
     db.commit()
     return {"issued": len(issued), "amount_cents": sum(issued), "reminders": reminders}

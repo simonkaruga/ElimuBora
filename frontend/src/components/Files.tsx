@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, Json, session } from "../api";
+import { fileSize as size } from "../format";
 import { Modal, toast } from "./ui";
 
 export type FileInfo = { id: number; name: string; type: string; size: number };
 export const ACCEPT = ".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt";
-const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** Phone photos are several MB; a page of homework is readable at 1800 px. Saves data and time on slow networks. */
 async function shrink(f: File): Promise<File> {

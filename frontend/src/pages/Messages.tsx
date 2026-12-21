@@ -68,7 +68,7 @@ function Notices() {
           <Field label="Notice"><textarea value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} /></Field>
           <Field label="For"><select value={f.grade_id} onChange={(e) => setF({ ...f, grade_id: e.target.value })}><option value="">Whole school</option>{lk?.grades.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
           {has(me, "messaging") && <label className="check"><input type="checkbox" checked={f.also_sms} onChange={(e) => setF({ ...f, also_sms: e.target.checked })} /> Also send by SMS</label>}
-          <button className="btn primary" disabled={busy || !f.title || !f.body} onClick={() => run(() => api("/messages/notices", { body: { ...f, grade_id: f.grade_id ? Number(f.grade_id) : null } }), "Notice posted").then(() => { setF({ title: "", body: "", grade_id: "", also_sms: false }); reload(); })}>Post</button>
+          <button className="btn primary" disabled={busy || !f.title || !f.body} onClick={() => run(() => api("/messages/notices", { body: { ...f, grade_id: f.grade_id ? Number(f.grade_id) : null } }), (r: Json) => r.job ? "Notice posted; the SMS are going out now" : "Notice posted").then(() => { setF({ title: "", body: "", grade_id: "", also_sms: false }); reload(); })}>Post</button>
         </div>
       </Card>
       <Card title="Recent notices" pad={false}>

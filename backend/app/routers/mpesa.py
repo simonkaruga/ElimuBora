@@ -1,6 +1,8 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import hmac
+
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,19 +11,19 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import FINANCE, Ctx, require
 from ..models import Learner, StkRequest
-from ..services import mpesa, payments, wallet
+from ..services import errors, mpesa, payments, payouts, wallet
 
 router = APIRouter(prefix="/api/mpesa", tags=["mpesa"])
 log = logging.getLogger("elimubora.mpesa")
 
 
 def _check_token(token: str | None):
-    if token != get_settings().mpesa_callback_token:
+    if not hmac.compare_digest((token or "").encode(), get_settings().mpesa_callback_token.encode()):
         raise HTTPException(403, "Bad callback token")
 
 
 @router.post("/c2b/validation")
-async def c2b_validation(request: Request, token: str | None = None):
+def c2b_validation(token: str | None = None):
     """Accept every payment: a wrong account number goes to the exceptions queue instead of bouncing
     the parent's money."""
     _check_token(token)
@@ -29,29 +31,56 @@ async def c2b_validation(request: Request, token: str | None = None):
 
 
 @router.post("/c2b/confirmation")
-async def c2b_confirmation(request: Request, token: str | None = None, db: Session = Depends(get_db)):
+def c2b_confirmation(body: dict = Body(...), token: str | None = None, db: Session = Depends(get_db)):
     _check_token(token)
-    body = await request.json()
     try:
         p = mpesa.handle_c2b_confirmation(db, body)
         db.commit()
         log.info("C2B %s -> %s", body.get("TransID"), p.receipt_no if p else "unknown shortcode")
-    except Exception:  # never make Safaricom retry forever; the daily statement import is the safety net
+    except Exception as exc:  # never make Safaricom retry forever; the daily statement import is the safety net
         db.rollback()
+        errors.record("api", exc, "mpesa c2b confirmation")  # someone must hear of it: the money is not receipted
         log.exception("C2B confirmation failed: %s", body.get("TransID"))
     return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
 
 @router.post("/stk/callback")
-async def stk_callback(request: Request, token: str | None = None, db: Session = Depends(get_db)):
+def stk_callback(body: dict = Body(...), token: str | None = None, db: Session = Depends(get_db)):
     _check_token(token)
-    body = await request.json()
     try:
         mpesa.handle_stk_callback(db, body)
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        errors.record("api", exc, "mpesa stk callback")
         log.exception("STK callback failed")
+    return {"ResultCode": 0, "ResultDesc": "Accepted"}
+
+
+@router.post("/b2c/result")
+def b2c_result(body: dict = Body(...), token: str | None = None, db: Session = Depends(get_db)):
+    """Safaricom's answer to a salary sent to a phone."""
+    _check_token(token)
+    try:
+        payouts.handle_result(db, body)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        errors.record("api", exc, "mpesa b2c result")
+        log.exception("B2C result failed")
+    return {"ResultCode": 0, "ResultDesc": "Accepted"}
+
+
+@router.post("/b2c/timeout")
+def b2c_timeout(body: dict = Body(...), token: str | None = None, db: Session = Depends(get_db)):
+    _check_token(token)
+    try:
+        payouts.handle_timeout(db, body)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        errors.record("api", exc, "mpesa b2c timeout")
+        log.exception("B2C timeout failed")
     return {"ResultCode": 0, "ResultDesc": "Accepted"}
 
 

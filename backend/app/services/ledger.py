@@ -16,6 +16,8 @@ STANDARD_ACCOUNTS = [
     ("1100", "Fees receivable", "asset"),
     ("1040", "Inventory (stores)", "asset"),
     ("1110", "Bursaries and grants receivable", "asset"),
+    ("1500", "Fixed assets at cost", "asset"),
+    ("1590", "Accumulated depreciation", "asset"),  # a contra account: its balance is a credit
     ("2000", "Unallocated receipts (suspense)", "liability"),
     ("2100", "PAYE payable", "liability"),
     ("2110", "NSSF payable", "liability"),
@@ -26,11 +28,13 @@ STANDARD_ACCOUNTS = [
     ("2200", "Suppliers (accounts payable)", "liability"),
     ("2300", "Pocket money held for learners", "liability"),
     ("3000", "Accumulated fund", "equity"),
+    ("3100", "Capital grants and donated assets", "equity"),
     ("4999", "Other fee income", "income"),
-    # Non-fee income uses letter codes: fee income accounts are "4" + vote-head id, so any 4-digit
-    # number could collide with a vote head's account.
+    # Non-fee income uses letter codes: older fee income accounts are "4" + vote-head id, so any
+    # 4-digit number could collide with one. New ones are "4V" + id, which nothing else uses.
     ("4R01", "Canteen and tuck-shop sales", "income"),
     ("4R02", "Other income", "income"),
+    ("4R03", "Gain or loss on disposal of assets", "income"),
     ("5000", "Salaries and wages", "expense"),
     ("5010", "Employer NSSF and housing levy", "expense"),
     ("5100", "Food and provisions", "expense"),
@@ -44,6 +48,7 @@ STANDARD_ACCOUNTS = [
     ("5180", "Bank charges", "expense"),
     ("5190", "Stock losses and write-offs", "expense"),
     ("5199", "Other expenses", "expense"),
+    ("5200", "Depreciation", "expense"),
 ]
 
 PAY_ACCOUNT = {"cash": "1000", "petty_cash": "1005", "mpesa": "1010", "bank": "1020", "cheque": "1020",
@@ -73,7 +78,7 @@ def income_account_for(db: Session, tenant_id: int, vote_head_id: int | None) ->
     acct = db.scalar(select(Account).where(Account.tenant_id == tenant_id, Account.vote_head_id == vote_head_id))
     if acct is None:
         vh = db.get(VoteHead, vote_head_id)
-        acct = Account(tenant_id=tenant_id, code=f"4{vote_head_id:03d}", name=f"Fee income: {vh.name}",
+        acct = Account(tenant_id=tenant_id, code=f"4V{vote_head_id}", name=f"Fee income: {vh.name}",
                        type="income", vote_head_id=vote_head_id)
         db.add(acct)
         db.flush()

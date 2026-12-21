@@ -54,6 +54,7 @@ export default function ReportCards() {
 
 function CommentCard({ rc, onChange, canEdit }: { rc: Json; onChange: () => void; canEdit: boolean }) {
   const [text, setText] = useState(rc.teacher_comment || "");
+  const [by, setBy] = useState("");
   const { busy, run } = useAction();
   const d = rc.data;
   return (
@@ -66,11 +67,11 @@ function CommentCard({ rc, onChange, canEdit }: { rc: Json; onChange: () => void
           <div className="muted" style={{ marginTop: 4 }}>Attendance {d.attendance.present}/{d.attendance.days} days</div>
         </div>
         <div className="stack tight">
-          <Field label="Class teacher's comment"><textarea value={text} disabled={rc.is_published || !canEdit} onChange={(e) => setText(e.target.value)} style={{ minHeight: 64 }} /></Field>
+          <Field label="Class teacher's comment" hint={by === "claude" ? "Drafted by Claude from the results. Read it and change anything that is not right before you approve." : undefined}><textarea value={text} disabled={rc.is_published || !canEdit} onChange={(e) => setText(e.target.value)} style={{ minHeight: 64 }} /></Field>
           {!rc.is_published && canEdit && (
             <div className="toolbar">
-              <button className="btn sm" disabled={busy} onClick={() => run(async () => setText((await api(`/academics/report-cards/${rc.id}/draft-comment`, { body: { lang: "sw" } })).draft))}>Draft in Kiswahili</button>
-              <button className="btn sm" disabled={busy} onClick={() => run(async () => setText((await api(`/academics/report-cards/${rc.id}/draft-comment`, { body: { lang: "en" } })).draft))}>Draft in English</button>
+              <button className="btn sm" disabled={busy} onClick={() => run(async () => { const r = await api(`/academics/report-cards/${rc.id}/draft-comment`, { body: { lang: "sw" } }); setText(r.draft); setBy(r.by); })}>Draft in Kiswahili</button>
+              <button className="btn sm" disabled={busy} onClick={() => run(async () => { const r = await api(`/academics/report-cards/${rc.id}/draft-comment`, { body: { lang: "en" } }); setText(r.draft); setBy(r.by); })}>Draft in English</button>
               <button className="btn sm primary" disabled={busy} onClick={() => run(() => api(`/academics/report-cards/${rc.id}`, { method: "PATCH", body: { teacher_comment: text, approve: true } }), "Approved").then(onChange)}>Approve</button>
             </div>
           )}

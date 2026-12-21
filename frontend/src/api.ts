@@ -48,6 +48,9 @@ export async function api<T = Json>(path: string, opts: { method?: string; body?
     localStorage.removeItem(PLATFORM_KEY); // the partner portal has its own session
     if (location.pathname !== "/platform") location.href = "/platform";
   } else if (res.status === 401 && !["/auth/login", "/auth/learner-login", "/platform/login"].includes(path)) {
+    // an answer to an older request: this device has a newer session since (password changed, others signed out)
+    if (opts.token === undefined && token !== session.token) throw new ApiError(401, "Please try again");
+    if (token) sessionStorage.setItem("eb_bye", "1"); // the sign-in page says why they are back there
     session.clear();
     if (!location.pathname.startsWith("/login")) location.href = "/login";
   }
@@ -71,6 +74,13 @@ export async function cachedGet<T = Json>(path: string): Promise<{ data: T; offl
   }
 }
 
+/** An image the API only gives to signed-in users, as a URL an <img> can show. Free it with URL.revokeObjectURL. */
+export async function imageUrl(path: string): Promise<string | null> {
+  const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${session.token}` } });
+  if (!res.ok) return null;
+  return URL.createObjectURL(await res.blob());
+}
+
 export async function download(path: string, filename: string) {
   const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${session.token}` } });
   if (!res.ok) throw new ApiError(res.status, "Download failed");
@@ -84,30 +94,72 @@ export async function download(path: string, filename: string) {
 
 // ----- offline write queue (attendance, marks) -----
 const QUEUE_KEY = "eb_queue";
-type Queued = { id: string; path: string; method: string; body: Json; label: string };
+type Queued = { id: string; path: string; method: string; body: Json; label: string; who?: number; refused?: string };
+
+/** Which membership is signed in on this device. Work saved offline is only ever sent by whoever did it. */
+const who = (): number | undefined => {
+  try {
+    return JSON.parse(localStorage.getItem("eb_me") || "null")?.active.membership_id;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The same class list saved twice (a register, a mark sheet) has the same key; null for anything else. */
+const listKey = (x: Pick<Queued, "path" | "body">): string | null => {
+  if (!Array.isArray(x.body?.marks)) return null;
+  const ids = x.body.marks.map((m: Json) => m.learner_id).sort((a: number, b: number) => a - b);
+  return JSON.stringify([x.path, x.body.stream_id, x.body.day, x.body.subject_id, ids]);
+};
 
 export const outbox = {
-  list(): Queued[] {
+  all(): Queued[] {
     return JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
   },
-  add(item: Omit<Queued, "id">) {
-    const q = outbox.list();
-    q.push({ ...item, id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` });
+  /** What the person signed in now has waiting. */
+  list(): Queued[] {
+    const me = who();
+    return outbox.all().filter((x) => x.who === undefined || x.who === me);
+  },
+  /** Saved offline but turned down by the server: kept, with the reason, until the person deals with it. */
+  refused(): Queued[] {
+    return outbox.list().filter((x) => x.refused);
+  },
+  drop(id: string) {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.all().filter((x) => x.id !== id)));
+    window.dispatchEvent(new Event("eb-outbox"));
+  },
+  retry(id: string) {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.all().map((x) => (x.id === id ? { ...x, refused: undefined } : x))));
+    return outbox.flush();
+  },
+  /** Forget older copies of the same register or mark sheet: the one being saved now replaces them. */
+  supersede(item: Pick<Queued, "path" | "method" | "body">) {
+    const me = who(), key = listKey(item), all = outbox.all();
+    const keep = all.filter((x) => !key || x.who !== me || listKey(x) !== key);
+    if (keep.length === all.length) return;
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(keep));
+    window.dispatchEvent(new Event("eb-outbox"));
+  },
+  add(item: Omit<Queued, "id" | "who" | "refused">) {
+    outbox.supersede(item);
+    const q = outbox.all();
+    q.push({ ...item, who: who(), id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` });
     localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
     window.dispatchEvent(new Event("eb-outbox"));
   },
   async flush(): Promise<number> {
     let sent = 0;
-    for (const item of outbox.list()) {
+    for (const item of outbox.list().filter((x) => !x.refused)) {
       try {
         await api(item.path, { method: item.method, body: item.body });
-        localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.list().filter((x) => x.id !== item.id)));
+        outbox.drop(item.id);
         sent++;
       } catch (e) {
-        if (e instanceof ApiError && e.status < 500 && e.status !== 402) { // 402: read-only until ElimuBora is paid; keep it
-          // the server rejected it; drop so it doesn't block the queue forever
-          localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.list().filter((x) => x.id !== item.id)));
-        } else break;
+        if (!(e instanceof ApiError) || e.status >= 500 || e.status === 401 || e.status === 429) break; // try later
+        if (e.status === 402 || e.status === 403) continue; // not now (plan, unpaid, two-step sign-in): keep it, do the rest
+        const why = e.message;
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(outbox.all().map((x) => (x.id === item.id ? { ...x, refused: why } : x))));
       }
     }
     window.dispatchEvent(new Event("eb-outbox"));
@@ -123,10 +175,28 @@ export async function saveOrQueue(path: string, method: string, body: Json, labe
   }
   try {
     await api(path, { method, body });
+    outbox.supersede({ path, method, body }); // an older copy still waiting must not overwrite this one later
     return "saved";
   } catch (e) {
     if (e instanceof ApiError) throw e;
     outbox.add({ path, method, body, label });
     return "queued";
   }
+}
+
+// ----- errors in this browser -----
+let reported = 0;
+
+/** Tell ElimuBora about a fault in the app itself: where it happened, never what was on the screen. */
+export function reportError(err: unknown) {
+  const e = err instanceof Error ? err : new Error(String(err));
+  if (e instanceof ApiError || !navigator.onLine || reported >= 5) return; // the server knows about its own
+  reported++;
+  const token = session.token || localStorage.getItem(PLATFORM_KEY);
+  if (!token) return;
+  fetch("/api/errors/browser", {
+    method: "POST", keepalive: true,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ kind: e.name.slice(0, 200), message: e.message.slice(0, 1000), page: location.pathname.slice(0, 500), stack: (e.stack || "").slice(0, 8000) }),
+  }).catch(() => undefined);
 }

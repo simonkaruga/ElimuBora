@@ -5,7 +5,7 @@ brought in (name, plan, learner count, what was billed): never learner, parent o
 import re
 from datetime import date, datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import Ctx, _payload, _user, bearer, require
+from ..deps import Ctx, _payload, _user, bearer, mfa_enabled, require
 from ..models import (AgentCommission, AgentLead, AgentSchool, Learner, PlatformInvoice, PlatformPayment, PlatformStkRequest,
-                      PlatformUser, Tenant, User)
+                      ErrorEvent, PlatformUser, Tenant, User)
 from ..security import hash_password, make_token, verify_password
-from ..services import billing, mpesa
+from ..services import billing, mpesa, system, throttle
 from ..services.billing import COMMISSION_DAYS, PLANS, active_learners
 from ..util import audit, kes, normalize_phone, now
+from .account import _check_mfa_code as check_mfa_code
 from .auth import SignupIn, create_school
 
 router = APIRouter(prefix="/api/platform", tags=["platform"])
@@ -44,6 +45,7 @@ def platform_user(*roles: str):
 class LoginIn(BaseModel):
     identifier: str
     password: str
+    code: str | None = Field(None, max_length=20)  # when the account has two-step sign-in on
 
 
 def _me(user: User, pu: PlatformUser) -> dict:
@@ -55,12 +57,26 @@ def _me(user: User, pu: PlatformUser) -> dict:
 def login(body: LoginIn, db: Session = Depends(get_db)):
     ident = body.identifier.strip().lower()
     phone = normalize_phone(ident)
+    key = f"platform:{phone or ident}"
+    throttle.check(key)
     user = db.scalar(select(User).where(User.phone == phone) if phone else select(User).where(User.email == ident))
     pu = db.scalar(select(PlatformUser).where(PlatformUser.user_id == user.id, PlatformUser.is_active)) \
         if user and user.is_active else None
     if pu is None or not verify_password(body.password, user.password_hash):
+        throttle.fail(key)
         raise HTTPException(401, "Wrong phone/email or password")
-    return {"token": make_token(user.id, None, timedelta(hours=12), scope="platform"), "me": _me(user, pu)}
+    if mfa_enabled(db, user.id):
+        if not body.code:
+            return {"mfa_required": True}
+        if not check_mfa_code(db, user.id, body.code):
+            db.rollback()
+            throttle.fail(key)
+            raise HTTPException(401, "Wrong code")
+        db.commit()
+    throttle.clear(key)
+    if user.password_tenant_id is not None:  # a school chose this password, not this person
+        raise HTTPException(403, "Use “Forgot password” on the school sign-in page to choose your own password first")
+    return {"token": make_token(user, None, timedelta(hours=12), scope="platform"), "me": _me(user, pu)}
 
 
 @router.get("/me")
@@ -110,6 +126,38 @@ def overview(who=Depends(platform_user("admin"))):
                                                                PlatformUser.is_active)) or 0)}
 
 
+@router.get("/system")
+def system_overview(request: Request, who=Depends(platform_user("admin"))):
+    """Is the service healthy: configuration, worker, backups, errors, file space."""
+    return system.overview(who[0], getattr(request.app.state, "rls", "unknown"))
+
+
+@router.get("/errors")
+def list_errors(resolved: bool = False, who=Depends(platform_user("admin"))):
+    db = who[0]
+    rows = db.scalars(select(ErrorEvent).where(ErrorEvent.resolved_at.is_not(None) if resolved
+                                               else ErrorEvent.resolved_at.is_(None))
+                      .order_by(ErrorEvent.last_seen.desc()).limit(100)).all()
+    names = dict(db.execute(select(Tenant.id, Tenant.name).where(
+        Tenant.id.in_({e.school_id for e in rows if e.school_id} or [0]))).all())
+    return [{"id": e.id, "code": e.fingerprint[:8].upper(), "source": e.source, "kind": e.kind, "message": e.message,
+             "place": e.place, "trace": e.trace, "count": e.count, "school": names.get(e.school_id),
+             "release": e.release, "first_seen": e.first_seen, "last_seen": e.last_seen,
+             "resolved_at": e.resolved_at} for e in rows]
+
+
+@router.post("/errors/{error_id}/resolve")
+def resolve_error(error_id: int, who=Depends(platform_user("admin"))):
+    """Mark as dealt with. If it happens again it reopens and alerts again."""
+    db = who[0]
+    e = db.get(ErrorEvent, error_id)
+    if e is None:
+        raise HTTPException(404, "Error not found")
+    e.resolved_at = now()
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/schools")
 def schools(who=Depends(platform_user("admin"))):
     db = who[0]
@@ -126,7 +174,7 @@ def schools(who=Depends(platform_user("admin"))):
                     "status": (t.settings or {}).get("platform_status", "active"), "learners": n,
                     "term_value_cents": n * PLANS.get(t.plan, PLANS["core"])["rate_cents"],
                     "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"],
-                    "pending_plan": t.pending_plan, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
+                    "pending_plan": t.pending_plan, "storage_limit_mb": t.storage_limit_mb, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
                     "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
     return out
 
@@ -134,6 +182,7 @@ def schools(who=Depends(platform_user("admin"))):
 class SchoolPatch(BaseModel):
     plan: str | None = Field(None, pattern="^(free|core|complete)$")
     status: str | None = Field(None, pattern="^(active|suspended|churned)$")
+    storage_limit_mb: int | None = Field(None, ge=0, le=2_000_000)  # null: back to the plan's figure
     trial_ends_on: date | None = None  # extend a trial, or send null / a past date to end it
 
 
@@ -147,6 +196,8 @@ def update_school(tenant_id: int, body: SchoolPatch, who=Depends(platform_user("
         t.plan, t.pending_plan = body.plan, None
     if "trial_ends_on" in body.model_fields_set:
         t.trial_ends_on = body.trial_ends_on
+    if "storage_limit_mb" in body.model_fields_set:
+        t.storage_limit_mb = body.storage_limit_mb
     if body.status:
         t.settings = {**(t.settings or {}), "platform_status": body.status}
     audit(db, t.id, user.id, "platform.school_updated", "tenant", t.id, **body.model_dump(mode="json", exclude_unset=True))

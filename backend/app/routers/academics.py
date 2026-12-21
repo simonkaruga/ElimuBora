@@ -7,7 +7,8 @@ from sqlalchemy import func, select
 from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
 from ..models import (AssessmentResult, AssessmentTask, Exam, Grade, GradingScheme, Learner, Mark, ReportCard,
                       RubricLevel, RubricScheme, Subject, SubStrand, Term)
-from ..services import academics, jobs, messaging
+from ..services import academics, ai, jobs, messaging
+from .senior import elective_learners
 from ..util import audit
 
 router = APIRouter(prefix="/api/academics", tags=["academics"])
@@ -164,9 +165,12 @@ def mark_sheet(exam_id: int, subject_id: int, stream_id: int | None = None, ctx:
     if stream_id:
         q = q.where(Learner.stream_id == stream_id)
     learners = ctx.db.scalars(q.order_by(Learner.first_name)).all()
+    takers = elective_learners(ctx.db, e.grade_id, subject_id)  # an elective: only those who take it
+    if takers is not None:
+        learners = [l for l in learners if l.id in takers]
     marks = {m.learner_id: m.score for m in ctx.db.scalars(select(Mark).where(Mark.exam_id == e.id,
                                                                             Mark.subject_id == subject_id))}
-    return {"exam": _exam_out(e, ctx), "subject_id": subject_id,
+    return {"exam": _exam_out(e, ctx), "subject_id": subject_id, "stream_id": stream_id,
             "learners": [{"learner_id": l.id, "name": l.full_name, "admission_no": l.admission_no,
                           "stream": l.stream.name if l.stream else None, "score": marks.get(l.id)}
                          for l in learners]}
@@ -307,9 +311,24 @@ class DraftIn(BaseModel):
 @router.post("/report-cards/{rc_id}/draft-comment")
 def redraft(rc_id: int, body: DraftIn, ctx: Ctx = Depends(require(*ACADEMIC))):
     rc = ctx.get(ReportCard, rc_id)
-    subjects = rc.data.get("cbe") or [{"subject": s["subject"], "mean": s["score"], "max_points": 100}
-                                      for s in rc.data.get("exam", {}).get("subjects", [])]
-    return {"draft": academics.draft_comment(rc.data["learner"]["name"], subjects, lang=body.lang)}
+    d = rc.data
+    subjects = d.get("cbe") or [{"subject": s["subject"], "mean": s["score"], "max_points": 100}
+                                for s in d.get("exam", {}).get("subjects", [])]
+    first = d["learner"]["name"].split()[0]
+    # Claude sees results only: no name, admission number or class list
+    exam, att = d.get("exam") or {}, d.get("attendance") or {}
+    results = {"subjects": [{"subject": s["subject"], "value": f"{s['level']} ({s.get('level_label') or ''})"}
+                            for s in d.get("cbe") or [] if s.get("level")]
+               + [{"subject": s["subject"], "value": f"{s['score']} (class mean {s.get('class_mean')})"}
+                  for s in exam.get("subjects", []) if s.get("score") is not None],
+               "mean_grade": exam.get("mean_grade"), "mean": exam.get("mean"),
+               "rank": f"{exam['rank']} of {exam['out_of']}" if exam.get("rank") else None,
+               "attendance": f"{att['present']} of {att['days']} days" if att.get("days") else None}
+    text = ai.draft_comment(ctx.db, ctx.tenant, results, body.lang) if results["subjects"] else None
+    ctx.db.commit()  # the usage count
+    if text:
+        return {"draft": text.replace("{name}", first), "by": "claude"}
+    return {"draft": academics.draft_comment(d["learner"]["name"], subjects, lang=body.lang), "by": "rules"}
 
 
 class PublishIn(BaseModel):

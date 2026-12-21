@@ -6,10 +6,11 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from ..models import LmsFile
+from ..models import LearnerPhoto, LmsFile, Tenant
+from . import billing
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_FILES = 5
@@ -44,6 +45,53 @@ def read_upload(up: UploadFile) -> dict:
     return {"filename": f"{stem}.{ext}", "content_type": ctype, "size": len(data), "data": data}
 
 
+def photo_bytes(db: Session, tenant_id: int) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(LearnerPhoto.size), 0))
+                         .where(LearnerPhoto.tenant_id == tenant_id)))
+
+
+def used_bytes(db: Session, tenant_id: int) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(LmsFile.size), 0)).where(LmsFile.tenant_id == tenant_id))) \
+        + photo_bytes(db, tenant_id)
+
+
+PHOTO_MAX = 2 * 1024 * 1024
+PHOTO_TYPES = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n", "image/webp": b"RIFF"}
+
+
+def read_photo(up: UploadFile) -> tuple[str, bytes]:
+    """A passport photo: JPEG, PNG or WebP by its content, at most 2 MB. The page shrinks it before sending."""
+    data = up.file.read(PHOTO_MAX + 1)
+    if len(data) > PHOTO_MAX:
+        raise HTTPException(413, "The photo is too large (2 MB at most)")
+    for ctype, magic in PHOTO_TYPES.items():
+        if data.startswith(magic) and (ctype != "image/webp" or data[8:12] == b"WEBP"):
+            return ctype, data
+    raise HTTPException(422, "Use a JPG, PNG or WebP photo")
+
+
+def as_image(ctype: str, data: bytes) -> Response:
+    """Shown in the page, so only ever an image type, and never sniffed as anything else."""
+    return Response(data, media_type=ctype, headers={"X-Content-Type-Options": "nosniff",
+                                                     "Content-Security-Policy": "default-src 'none'",
+                                                     "Cache-Control": "private, max-age=300"})
+
+
+def _nice(n: int) -> str:
+    return f"{n / 1024 ** 3:.1f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB"
+
+
+def make_room(db: Session, tenant_id: int, more: int) -> None:
+    """Refuse an upload that would take the school over its file space. Holds a lock until the transaction
+    ends, so two uploads at once cannot both take the last of it."""
+    db.execute(text("SELECT pg_advisory_xact_lock(60091, :t)"), {"t": tenant_id})
+    limit, used = billing.storage_limit(db.get(Tenant, tenant_id)), used_bytes(db, tenant_id)
+    if used + more > limit:
+        raise HTTPException(413, f"The school's file space is full: {_nice(used)} of {_nice(limit)} is used and this "
+                                 f"needs {_nice(max(more, 1024 ** 2))}. The school office can clear old work under "
+                                 "Homework & quizzes, File space.")
+
+
 def attach(db: Session, tenant_id: int, user_id: int, files: list[UploadFile], **owner) -> list[LmsFile]:
     """Attach uploads to one owner (assignment_id, resource_id or submission_id), up to MAX_FILES in all."""
     (col, owner_id), = owner.items()
@@ -53,6 +101,7 @@ def attach(db: Session, tenant_id: int, user_id: int, files: list[UploadFile], *
     if have + len(files) > MAX_FILES:
         raise HTTPException(422, f"At most {MAX_FILES} files")
     rows = [LmsFile(tenant_id=tenant_id, uploaded_by=user_id, **owner, **read_upload(f)) for f in files]
+    make_room(db, tenant_id, sum(r.size for r in rows))
     db.add_all(rows)
     db.flush()
     return rows

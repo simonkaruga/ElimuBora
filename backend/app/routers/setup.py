@@ -10,7 +10,7 @@ from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
 from ..models import (AcademicYear, Competency, FeeItem, FeeStructure, Grade, GradingScheme, Learner, Membership,
                       RubricLevel, RubricScheme, Stream, Strand, SubStrand, Subject, Term, User, VoteHead)
 from ..security import hash_password
-from ..services import ledger
+from ..services import ai, ledger
 from ..util import audit, normalize_phone
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
@@ -49,20 +49,33 @@ def get_school(ctx: Ctx = Depends(require(*STAFF))):
     return _school(ctx.tenant)
 
 
-PROTECTED_SETTINGS = {"platform_status", "trial_reminded", "require_mfa"}
+@router.get("/ai")
+def ai_status(ctx: Ctx = Depends(require(*STAFF))):
+    """Whether Claude helps with questions, comments, quiz drafts and the parent assistant, and today's use."""
+    return ai.status(ctx.db, ctx.tenant)
+
+
+# What this form may change. Everything else in settings has its own rules and its own page: closing the books,
+# two-step sign-in, suspension by ElimuBora.
+OPEN_SETTINGS = {"reminder_template": str, "absence_template": str, "library_fine_cents_per_day": int,
+                 "library_max_loans": int, "wallet_daily_limit_cents": int, "bus_texts": bool,
+                 "ai_off": bool, "kra_pin": str}
 
 
 @router.patch("/school")
 def update_school(body: SchoolIn, ctx: Ctx = Depends(require(*ADMIN))):
     data = body.model_dump(exclude_unset=True)
     if "settings" in data:
-        # some settings have their own rules: suspension is ElimuBora's, two-step sign-in is the director's
-        given = {k: v for k, v in (data.pop("settings") or {}).items() if k not in PROTECTED_SETTINGS}
+        given = {k: v for k, v in (data.pop("settings") or {}).items() if k in OPEN_SETTINGS}
+        if bad := [k for k, v in given.items() if v is not None and type(v) is not OPEN_SETTINGS[k]]:
+            raise HTTPException(422, f"Wrong kind of value for {', '.join(bad)}")
         ctx.tenant.settings = {**(ctx.tenant.settings or {}), **given}
+        data["changed_settings"] = sorted(given)
     if data.get("mpesa_shortcode") and data["mpesa_shortcode"].strip() == get_settings().platform_paybill:
         raise HTTPException(422, "That is ElimuBora's own paybill. Enter the school's paybill.")
     for k, v in data.items():
-        setattr(ctx.tenant, k, v or None)
+        if k != "changed_settings":
+            setattr(ctx.tenant, k, v or None)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.updated", "tenant", ctx.tenant_id, **data)
     _commit(ctx, "That paybill is already registered to another school")
     return _school(ctx.tenant)
@@ -430,19 +443,35 @@ def add_staff(body: StaffIn, ctx: Ctx = Depends(require(*ADMIN))):
     phone = normalize_phone(body.phone)
     if not phone:
         raise HTTPException(422, "Enter a valid Kenyan phone number")
-    user = ctx.db.scalar(select(User).where(User.phone == phone))
+    user, own_password = ctx.db.scalar(select(User).where(User.phone == phone)), False
     if user is None:
         user = User(full_name=body.full_name, phone=phone, email=(body.email or "").lower() or None,
-                    password_hash=hash_password(body.password))
+                    password_hash=hash_password(body.password), password_tenant_id=ctx.tenant_id)
         ctx.db.add(user)
         ctx.db.flush()
-    elif not user.password_hash:
-        user.password_hash = hash_password(body.password)
+    elif not user.password_hash:  # a parent: this password opens this school only until they confirm their phone
+        user.password_hash, user.password_tenant_id = hash_password(body.password), ctx.tenant_id
+    else:
+        own_password = True
     m = Membership(user_id=user.id, tenant_id=ctx.tenant_id, role=body.role)
     ctx.db.add(m)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.added", "user", user.id, role=body.role)
     _commit(ctx, "This person already has that role, or the email is taken")
-    return {"membership_id": m.id, "user_id": user.id}
+    return {"membership_id": m.id, "user_id": user.id, "own_password": own_password}
+
+
+@router.post("/staff/{membership_id}/sign-out")
+def sign_out_staff(membership_id: int, ctx: Ctx = Depends(require(*ADMIN))):
+    """End a colleague's sessions on every device, e.g. when their phone is lost. They can sign in again."""
+    m = ctx.get(Membership, membership_id)
+    if m.role not in STAFF:
+        raise HTTPException(404, "Membership not found")
+    if m.user_id == ctx.user.id:
+        raise HTTPException(400, "Use My account to sign out your own other devices")
+    m.user.session_version = User.session_version + 1
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.signed_out", "membership", m.id)
+    ctx.db.commit()
+    return {"ok": True}
 
 
 @router.post("/staff/{membership_id}/deactivate")

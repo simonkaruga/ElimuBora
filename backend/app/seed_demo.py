@@ -6,11 +6,13 @@ Sign in as the bursar/director with phone 0700000001 and password demo1234,
 or as a parent by OTP with phone 0722000001 (the code is shown on screen in debug mode).
 """
 import random
+import sys
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 
 from . import migrate
+from .config import get_settings
 from .db import SessionLocal
 from .models import (BellSchedule, Exam, Grade, GradingScheme, Guardian, Learner, LearnerGuardian, LessonBlock, Mark,
                      Membership, Stream, Subject, Tenant, Term, User, VoteHead, FeeStructure, FeeItem, AttendanceRecord, PendingBill)
@@ -690,4 +692,7 @@ def defaults_age(grade_name: str) -> int:
 
 
 if __name__ == "__main__":
+    if not get_settings().debug and "--even-though-live" not in sys.argv:
+        sys.exit("This is not a debug installation: the demo school would add accounts, one of them an ElimuBora "
+                 "admin, with a password that is written in the README. To do it anyway: --even-though-live")
     run()

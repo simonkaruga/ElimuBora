@@ -1,0 +1,5 @@
+# HTTPS with automatic certificates. Started with: docker compose --profile https up -d
+{$SITE_ADDRESS} {
+	reverse_proxy frontend:80
+	header Strict-Transport-Security "max-age=31536000"
+}

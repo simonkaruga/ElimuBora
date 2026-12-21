@@ -9,7 +9,7 @@ os.environ["ELIMU_SMS_PROVIDER"] = "console"
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import create_engine, pool, text  # noqa: E402
 
 from app import migrate  # noqa: E402
 from app.db import engine  # noqa: E402
@@ -21,7 +21,8 @@ _seq = itertools.count(1)
 @pytest.fixture(scope="session", autouse=True)
 def schema():
     """A fresh schema built by the migrations, exactly as production gets it (row-level security included)."""
-    with engine.begin() as conn:
+    owner = create_engine(migrate._url(), poolclass=pool.NullPool)  # CI runs the API as a separate, plain role
+    with owner.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
     engine.dispose()
@@ -106,6 +107,11 @@ class School:
             items.append({"vote_head_id": vh["TRN"]["id"], "amount_cents": transport})
         return self.put("/api/setup/fee-structures", {"term_id": self.term()["id"], "grade_id": self.grade(grade)["id"],
                                                       "items": items})
+
+
+def confirm_phone(s: School) -> None:
+    """Prove the phone with the SMS code, as a director does before two-step sign-in or their parent account."""
+    s.post("/api/auth/phone/confirm", {"code": s.post("/api/auth/phone/request")["debug_code"]})
 
 
 @pytest.fixture

@@ -118,15 +118,19 @@ function MarkEntry({ examId, onSaved }: { examId: number; onSaved: () => void })
   const [vals, setVals] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState(false);
   const sid = subjectId || subjects[0]?.id;
-  const { data } = useApi(sid ? `/academics/exams/${examId}/sheet?subject_id=${sid}${streamId ? `&stream_id=${streamId}` : ""}` : null);
+  const { data, error } = useApi(sid ? `/academics/exams/${examId}/sheet?subject_id=${sid}${streamId ? `&stream_id=${streamId}` : ""}` : null);
   useEffect(() => {
     if (data) setVals(Object.fromEntries(data.learners.map((l: Json) => [l.learner_id, l.score === null ? "" : String(l.score)])));
   }, [data]);
-  if (!exam || !data) return <Loading />;
+  if (!exam || !data) return <Loading error={error} />;
+  const ready = data.subject_id === sid && (data.stream_id ?? null) === (streamId ? Number(streamId) : null); // not the sheet chosen before
+  const wrong = (v: string) => v.trim() !== "" && !(Number(v) >= 0 && Number(v) <= exam.out_of);
+  const bad = data.learners.filter((l: Json) => wrong(vals[l.learner_id] ?? ""));
   const save = async () => {
+    if (bad.length) return toast(`Check the mark for ${bad[0].name}: “${vals[bad[0].learner_id]}” is not a number from 0 to ${exam.out_of}`, true);
     setSaving(true);
     try {
-      const r = await saveOrQueue(`/academics/exams/${examId}/marks`, "PUT", { subject_id: sid, marks: Object.entries(vals).map(([k, v]) => ({ learner_id: Number(k), score: v === "" ? null : Number(v) })) }, `Marks ${exam.name}`);
+      const r = await saveOrQueue(`/academics/exams/${examId}/marks`, "PUT", { subject_id: sid, marks: Object.entries(vals).map(([k, v]) => ({ learner_id: Number(k), score: v.trim() === "" ? null : Number(v) })) }, `Marks ${exam.name}`);
       toast(r === "saved" ? "Marks saved" : "Saved on this device — will sync when online");
       onSaved();
     } catch (e) {
@@ -140,17 +144,17 @@ function MarkEntry({ examId, onSaved }: { examId: number; onSaved: () => void })
       <select value={sid} onChange={(e) => setSubjectId(Number(e.target.value))}>{subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
       <select value={streamId} onChange={(e) => setStreamId(e.target.value)}><option value="">All streams</option>{grade?.streams.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
     </>}>
-      <div className="stack">
+      {!ready ? <Loading error={error} /> : <div className="stack">
         <table><thead><tr><th>Learner</th><th>Stream</th><th className="num">Score / {exam.out_of}</th></tr></thead>
           <tbody>{data.learners.map((l: Json, i: number) => (
             <tr key={l.learner_id}><td>{l.name} <span className="muted small">{l.admission_no}</span></td><td>{l.stream}</td>
-              <td className="num"><input className="score-input" inputMode="decimal" value={vals[l.learner_id] ?? ""} data-i={i}
+              <td className="num"><input className={`score-input ${wrong(vals[l.learner_id] ?? "") ? "bad" : ""}`} aria-invalid={wrong(vals[l.learner_id] ?? "")} aria-label={`Score for ${l.name}`} inputMode="decimal" value={vals[l.learner_id] ?? ""} data-i={i}
                 onChange={(e) => setVals({ ...vals, [l.learner_id]: e.target.value })}
                 onKeyDown={(e) => { if (e.key === "Enter") (document.querySelector(`[data-i="${i + 1}"]`) as HTMLInputElement | null)?.focus(); }} /></td></tr>
           ))}</tbody></table>
         <span className="muted small">Press Enter to move to the next learner. Leave blank if absent.</span>
         <button className="btn primary" style={{ alignSelf: "flex-start" }} disabled={saving} onClick={save}>Save marks</button>
-      </div>
+      </div>}
     </Card>
   );
 }

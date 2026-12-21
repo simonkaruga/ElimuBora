@@ -73,7 +73,8 @@ def from_mpesa(db: Session, learner: Learner, amount_cents: int, reference: str,
     if existing:
         return existing, False
     p = db.scalar(select(Payment).where(Payment.tenant_id == learner.tenant_id, Payment.method == "mpesa",
-                                        Payment.reference == reference))
+                                        Payment.reference == reference)
+                  .order_by(Payment.status == "voided").limit(1))  # a live receipt first
     if p is not None and p.status != "voided":
         # it came in as a paybill payment first: the same money must not count twice
         if not certain and p.status != "unmatched":

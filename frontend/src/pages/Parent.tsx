@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { cachedGet, Json } from "../api";
 import { has, useAuth } from "../auth";
+import { SignOutOthers } from "../components/SignOutOthers";
 import { StkPush } from "../components/PaymentForms";
 import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
 import { date, dateTime, kes } from "../format";
@@ -42,12 +43,13 @@ export default function ParentApp() {
                 <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div></>}
                 <div className="row" style={fees ? undefined : { marginTop: 10 }}>
                   {fees && c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
-                  <button className="btn" onClick={() => setChild(c)}>{fees ? "Statement & results" : "Results & attendance"}</button>
+                  <button className="btn" onClick={() => setChild(c)}>{fees ? "Fees, results & attendance" : "Results & attendance"}</button>
                 </div>
                 {fees && data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
               </div>
             ))}
             <Notices />
+            <div style={{ textAlign: "center", paddingTop: 8 }}><SignOutOthers className="btn sm ghost" /><div className="muted small">If you lost a phone or used someone else's</div></div>
           </>
         )}
       </div>
@@ -123,12 +125,15 @@ function Bus({ bus }: { bus: Json }) {
   const said = (t: Json) => t.state === "missed" ? "Was not on the bus"
     : [t.boarded_at && `Got on ${clock(t.boarded_at)}`, t.dropped_at && `${t.direction === "morning" ? "at school" : "got off"} ${clock(t.dropped_at)}`].filter(Boolean).join(", ");
   return (
+    <>
+    {bus.live && <Alert tone="info">The bus ({bus.live.direction === "morning" ? "to school" : "home"}) was last seen at {new Date(bus.live.seen_at).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" })}. <a href={bus.live.map_url} target="_blank" rel="noreferrer noopener">Open the map</a></Alert>}
     <Card pad={false} title={bus.route ? `${bus.route.name}${bus.route.vehicle ? ` · ${bus.route.vehicle}` : ""}` : "School bus"}>
       {bus.route?.stop && <div className="muted small" style={{ padding: "10px 20px", borderBottom: "1px solid var(--line-2)" }}>Stop: {bus.route.stop}{bus.route.pickup_time ? `, picked up at ${bus.route.pickup_time}` : ""}</div>}
       {bus.trips.length === 0 ? <Empty>No trips recorded in the last two weeks.</Empty> : <table><tbody>{bus.trips.map((t: Json) => (
         <tr key={t.day + t.direction}><td>{date(t.day)}<div className="muted small">{t.direction === "morning" ? "To school" : "Home"}</div></td><td className={t.state === "missed" ? "owe" : ""}>{said(t)}</td></tr>
       ))}</tbody></table>}
     </Card>
+    </>
   );
 }
 

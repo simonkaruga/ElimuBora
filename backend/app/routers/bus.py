@@ -106,7 +106,7 @@ def _trip_out(ctx: Ctx, r: Route, day: date, direction: str) -> dict:
     return {"route_id": r.id, "route": r.name, "day": day, "direction": direction,
             "vehicle": r.vehicle.reg_no if r.vehicle else None, "driver": r.vehicle.driver_name if r.vehicle else None,
             "capacity": r.vehicle.capacity if r.vehicle else None,
-            "finished_at": trip.finished_at if trip else None,
+            "finished_at": trip.finished_at if trip else None, "live": live(trip),
             "learners": [{"id": l.id, "name": l.full_name, "admission_no": l.admission_no,
                           "grade": l.grade.name if l.grade else None, "stream": l.stream.name if l.stream else None,
                           "stop": s.name if s else None, "pickup_time": s.pickup_time if s else None,
@@ -253,6 +253,39 @@ def finish(body: FinishIn, ctx: Ctx = Depends(require(*STAFF))):
     return _trip_out(ctx, r, body.day, body.direction)
 
 
+class LocationIn(BaseModel):
+    route_id: int
+    direction: str = Field(pattern=DIRECTION)
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    accuracy_m: int | None = Field(None, ge=0, le=100000)
+
+
+@router.post("/location")
+def location(body: LocationIn, ctx: Ctx = Depends(require(*STAFF))):
+    """Where the bus is now, from the phone of whoever checks learners in. Only while today's trip runs."""
+    r = ctx.get(Route, body.route_id)
+    trip = _open_trip(ctx, r, today(), body.direction)
+    if trip.finished_at:
+        raise HTTPException(409, "This trip is finished")
+    trip.last_lat, trip.last_lng = round(body.lat, 5), round(body.lng, 5)
+    trip.last_accuracy_m, trip.last_seen_at = body.accuracy_m, now()
+    ctx.db.commit()
+    return {"ok": True, "seen_at": trip.last_seen_at}
+
+
+LIVE_FOR = timedelta(minutes=20)  # an older position is not shown: the phone stopped sharing
+
+
+def live(trip: BusTrip | None) -> dict | None:
+    if not trip or trip.finished_at or trip.last_seen_at is None or now() - trip.last_seen_at > LIVE_FOR:
+        return None
+    return {"direction": trip.direction, "lat": trip.last_lat, "lng": trip.last_lng,
+            "accuracy_m": trip.last_accuracy_m, "seen_at": trip.last_seen_at,
+            "map_url": f"https://www.openstreetmap.org/?mlat={trip.last_lat}&mlon={trip.last_lng}"
+                       f"#map=16/{trip.last_lat}/{trip.last_lng}"}
+
+
 # ================================================================== for parents
 
 def for_parent(ctx: Ctx, l: Learner) -> dict:
@@ -266,7 +299,13 @@ def for_parent(ctx: Ctx, l: Learner) -> dict:
                                  func.coalesce(BusCheck.boarded_at, BusCheck.dropped_at, BusCheck.missed_at)
                                  .is_not(None))
                           .order_by(BusTrip.day.desc(), BusTrip.direction)).all()
-    return {"route": {"name": r.name, "vehicle": r.vehicle.reg_no if r.vehicle else None, "direction": lr.direction,
+    # the bus's position, only while a trip of the child's own route runs today and the child rides it
+    position = None
+    if r:
+        for direction in ("evening", "morning"):
+            if lr.direction in ("both", direction) and (position := live(_trip(ctx, r.id, today(), direction))):
+                break
+    return {"live": position, "route": {"name": r.name, "vehicle": r.vehicle.reg_no if r.vehicle else None, "direction": lr.direction,
                       "stop": stop.name if stop else None, "pickup_time": stop.pickup_time if stop else None}
             if r else None,
             "trips": [{"day": t.day, "direction": t.direction, "route": name, "vehicle": t.vehicle, "stop": c.stop,

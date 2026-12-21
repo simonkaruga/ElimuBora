@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import MFA_ROLES, STAFF, Ctx, allowed_roles, check_sign_in, get_ctx, get_payload, get_user, mfa_enabled
+from ..deps import MFA_ROLES, STAFF, Ctx, can_open, check_sign_in, get_ctx, get_payload, get_user, mfa_enabled
 from ..models import Guardian, Membership, OtpCode, Tenant, User
 from ..security import hash_otp, hash_password, make_token, new_otp, verify_password
 from ..services import defaults, messaging, throttle
@@ -29,18 +29,20 @@ def _membership_out(m: Membership) -> dict:
 def _session(user: User, memberships: list[Membership], amr: str) -> dict:
     """One school: sign straight in. Several: return the list so the user picks one.
     Only memberships this sign-in method may open are offered (an SMS code opens parent roles only)."""
-    memberships = [m for m in memberships if m.role in allowed_roles(amr)]
+    linked, memberships = memberships, [m for m in memberships if can_open(user, m, amr)]
     if not memberships:
+        if linked and amr != "otp":
+            raise HTTPException(403, "Use “Forgot password” to confirm your phone and choose your own password")
         raise HTTPException(403, "Staff sign in with their password" if amr == "otp"
                             else "This account is not linked to any school")
     out = {"user": {"id": user.id, "full_name": user.full_name, "phone": user.phone, "email": user.email},
            "memberships": [_membership_out(m) for m in memberships]}
     if len(memberships) == 1:
         m = memberships[0]
-        out["token"] = make_token(user.id, m.id, _lifetime(m.role), amr=amr)
+        out["token"] = make_token(user, m.id, _lifetime(m.role), amr=amr)
         out["active"] = _membership_out(m)
     else:  # short-lived token that can only be exchanged at /use/{membership_id}
-        out["pick_token"] = make_token(user.id, None, timedelta(minutes=15), scope="pick", amr=amr)
+        out["pick_token"] = make_token(user, None, timedelta(minutes=15), scope="pick", amr=amr)
     return out
 
 
@@ -50,7 +52,7 @@ def _password_session(db: Session, user: User) -> dict:
     if not memberships:
         raise HTTPException(403, "This account is not linked to any school")
     if mfa_enabled(db, user.id) and any(m.role in STAFF for m in memberships):
-        return {"mfa_required": True, "mfa_token": make_token(user.id, None, timedelta(minutes=5), scope="mfa")}
+        return {"mfa_required": True, "mfa_token": make_token(user, None, timedelta(minutes=5), scope="mfa")}
     return _session(user, memberships, "pwd")
 
 
@@ -81,7 +83,10 @@ def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Member
         raise HTTPException(422, "Enter a valid Kenyan phone number")
     email = body.email.strip().lower() if body.email else None
     user = db.scalar(select(User).where(or_(User.phone == phone, User.email == email) if email else User.phone == phone))
+    key = f"login:{(user.phone if user else None) or phone}"
+    throttle.check(key)
     if user and user.password_hash and not verify_password(body.password, user.password_hash):
+        throttle.fail(key)  # guessing here counts like guessing at the sign-in page
         raise HTTPException(409, "That phone or email already has an account; sign in with its password")
     slug_base = re.sub(r"[^a-z0-9]+", "-", body.school_name.lower()).strip("-")[:60] or "school"
     slug, n = slug_base, 1
@@ -96,11 +101,12 @@ def create_school(db: Session, body: SignupIn, agent=None) -> tuple[User, Member
     db.flush()
     defaults.seed_school(db, tenant, body.levels)
     if user is None:
-        user = User(full_name=body.full_name, phone=phone, email=email, password_hash=hash_password(body.password))
+        user = User(full_name=body.full_name, phone=phone, email=email, password_hash=hash_password(body.password),
+                    password_tenant_id=tenant.id)
         db.add(user)
         db.flush()
-    elif not user.password_hash:
-        user.password_hash = hash_password(body.password)
+    elif not user.password_hash:  # e.g. a parent, who signs in by SMS: nobody has proved this is them
+        user.password_hash, user.password_tenant_id = hash_password(body.password), tenant.id
     m = Membership(user_id=user.id, tenant_id=tenant.id, role="director")
     db.add(m)
     db.flush()
@@ -124,6 +130,8 @@ def signup(body: SignupIn, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(m)
     if mfa_enabled(db, user.id):  # an existing account with two-step sign-in adds a school
+        return _password_session(db, user)
+    if not can_open(user, m, "pwd"):
         return _password_session(db, user)
     return _session(user, [m], "pwd")
 
@@ -227,7 +235,7 @@ def me(ctx: Ctx = Depends(get_ctx)):
                      "email": ctx.user.email},
             "active": _membership_out(ctx.membership),
             "memberships": [_membership_out(m) for m in ctx.user.memberships
-                            if m.is_active and m.role in allowed_roles(ctx.amr)],
+                            if m.is_active and can_open(ctx.user, m, ctx.amr)],
             "security": {"mfa_enabled": mfa_enabled(ctx.db, ctx.user.id), "signed_in_with": ctx.amr,
                          "mfa_required": ctx.role in MFA_ROLES and bool((ctx.tenant.settings or {}).get("require_mfa"))},
             "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
@@ -245,4 +253,4 @@ def use_membership(membership_id: int, user: User = Depends(get_user), payload: 
         raise HTTPException(404, "Membership not found")
     amr = payload.get("amr")
     check_sign_in(db, user, m, amr)
-    return {"token": make_token(user.id, m.id, _lifetime(m.role), amr=amr), "active": _membership_out(m)}
+    return {"token": make_token(user, m.id, _lifetime(m.role), amr=amr), "active": _membership_out(m)}

@@ -23,13 +23,13 @@ export default function Attendance() {
         <>
           {summary && <Alert tone="info">{summary.streams_done} of {summary.streams_total} registers marked · {summary.rate === null ? "no attendance yet" : `${summary.rate}% present`}</Alert>}
           <Card pad={false}>
-            <table>
-              <thead><tr><th>Class</th><th className="num">Learners</th><th className="num">Present</th><th className="num">Absent</th><th></th></tr></thead>
+            <table className="stack-on-phone">
+              <thead><tr><th>Class</th><th className="num hide-phone">Learners</th><th className="num hide-phone">Present</th><th className="num hide-phone">Absent</th><th></th></tr></thead>
               <tbody>
                 {(summary?.streams || streams.map((s) => ({ stream_id: s.id, name: s.label, learners: s.learners }))).map((s: Json) => (
                   <tr key={s.stream_id} className="click" onClick={() => setStreamId(s.stream_id)}>
-                    <td><strong>{s.name}</strong></td><td className="num">{s.learners}</td>
-                    <td className="num">{s.done ? s.present : ""}</td><td className="num">{s.done ? <span className={s.absent ? "owe" : ""}>{s.absent}</span> : ""}</td>
+                    <td><strong>{s.name}</strong><span className="phone-only muted small">{s.learners} learners{s.done ? ` · ${s.present} present, ${s.absent} absent` : ""}</span></td><td className="num hide-phone">{s.learners}</td>
+                    <td className="num hide-phone">{s.done ? s.present : ""}</td><td className="num hide-phone">{s.done ? <span className={s.absent ? "owe" : ""}>{s.absent}</span> : ""}</td>
                     <td className="num">{s.done ? <span className="badge green">marked</span> : <button className="btn sm primary">Mark register</button>}</td>
                   </tr>
                 ))}
@@ -49,11 +49,15 @@ function Register({ streamId, day, onDone }: { streamId: number; day: string; on
   const [notify, setNotify] = useState(true);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
+    let current = true; // an answer for the class or day chosen before must not fill this one
+    setData(null);
     cachedGet(`/attendance/stream/${streamId}?day=${day}`).then(({ data, offline }) => {
+      if (!current) return;
       setData(data);
       setOffline(offline);
       setMarks(Object.fromEntries(data.learners.map((l: Json) => [l.learner_id, l.status || "present"])));
-    }).catch((e) => toast(e.message, true));
+    }).catch((e) => current && toast(e.message, true));
+    return () => { current = false; };
   }, [streamId, day]);
   if (!data) return <Loading />;
   const counts = STATUSES.map((s) => [s, Object.values(marks).filter((m) => m === s).length] as const);

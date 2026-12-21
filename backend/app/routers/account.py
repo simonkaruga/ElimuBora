@@ -8,13 +8,13 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import MFA_ROLES, STAFF, Ctx, _user, get_ctx, mfa_enabled, require
+from ..deps import MFA_ROLES, STAFF, Ctx, _user, get_ctx, get_user, mfa_enabled, require
 from ..models import OtpCode, User, UserMfa
 from ..security import (decode_token, hash_otp, hash_password, hash_recovery, make_token, new_otp, new_recovery_codes,
                         new_totp_secret, otpauth_uri, totp_match, verify_password)
 from ..services import messaging, throttle
 from ..util import audit, normalize_phone, now
-from .auth import _membership_out, _session
+from .auth import _lifetime, _membership_out, _session
 
 router = APIRouter(prefix="/api/auth", tags=["account"])
 MIN_PASSWORD = 8
@@ -82,7 +82,8 @@ def security(ctx: Ctx = Depends(get_ctx)):
     mfa = ctx.db.scalar(select(UserMfa).where(UserMfa.user_id == ctx.user.id))
     return {"mfa_enabled": bool(mfa and mfa.enabled_at), "enabled_at": mfa.enabled_at if mfa else None,
             "recovery_codes_left": len(mfa.recovery_hashes or []) if mfa and mfa.enabled_at else 0,
-            "has_password": bool(ctx.user.password_hash), "signed_in_with": ctx.amr,
+            "has_password": bool(ctx.user.password_hash),
+            "phone_confirmed": ctx.user.password_tenant_id is None, "signed_in_with": ctx.amr,
             "can_use_mfa": ctx.role in STAFF,
             "school_requires_mfa": bool((ctx.tenant.settings or {}).get("require_mfa")),
             "required_for_me": ctx.role in MFA_ROLES and bool((ctx.tenant.settings or {}).get("require_mfa"))}
@@ -95,7 +96,9 @@ def mfa_setup(body: PasswordIn, ctx: Ctx = Depends(get_ctx)):
     if ctx.role not in STAFF:
         raise HTTPException(403, "Two-step sign-in is for staff accounts")
     if not verify_password(body.password, ctx.user.password_hash):
-        raise HTTPException(401, "Wrong password")
+        raise HTTPException(400, "Wrong password")  # not 401: they are signed in, only this answer is wrong
+    if ctx.user.password_tenant_id is not None:
+        raise HTTPException(409, "Confirm your phone first")
     mfa = ctx.db.scalar(select(UserMfa).where(UserMfa.user_id == ctx.user.id))
     if mfa and mfa.enabled_at:
         raise HTTPException(409, "Two-step sign-in is already on")
@@ -128,7 +131,7 @@ def mfa_enable(body: CodeIn, ctx: Ctx = Depends(get_ctx)):
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "account.mfa_enabled", "user", ctx.user.id)
     ctx.db.commit()
     # this session continues as a two-step one; other tokens of this user now need the second step
-    token = make_token(ctx.user.id, ctx.membership.id, timedelta(hours=get_settings().staff_token_hours), amr="mfa")
+    token = make_token(ctx.user, ctx.membership.id, _lifetime(ctx.role), amr="mfa")
     return {"recovery_codes": codes, "token": token, "active": _membership_out(ctx.membership)}
 
 
@@ -142,9 +145,9 @@ def mfa_disable(body: DisableIn, ctx: Ctx = Depends(get_ctx)):
     if (ctx.tenant.settings or {}).get("require_mfa") and ctx.role in MFA_ROLES:
         raise HTTPException(409, "Your school requires two-step sign-in for your role")
     if not verify_password(body.password, ctx.user.password_hash):
-        raise HTTPException(401, "Wrong password")
+        raise HTTPException(400, "Wrong password")
     if not _check_mfa_code(ctx.db, ctx.user.id, body.code):
-        raise HTTPException(401, "Wrong code")
+        raise HTTPException(400, "Wrong code")
     ctx.db.delete(ctx.db.scalar(select(UserMfa).where(UserMfa.user_id == ctx.user.id)))
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "account.mfa_disabled", "user", ctx.user.id)
     ctx.db.commit()
@@ -154,7 +157,7 @@ def mfa_disable(body: DisableIn, ctx: Ctx = Depends(get_ctx)):
 @router.post("/mfa/recovery-codes")
 def new_codes(body: CodeIn, ctx: Ctx = Depends(get_ctx)):
     if not _check_mfa_code(ctx.db, ctx.user.id, body.code):
-        raise HTTPException(401, "Wrong code")
+        raise HTTPException(400, "Wrong code")
     codes = new_recovery_codes()
     mfa = ctx.db.scalar(select(UserMfa).where(UserMfa.user_id == ctx.user.id))
     mfa.recovery_hashes = [hash_recovery(ctx.user.id, c) for c in codes]
@@ -172,10 +175,68 @@ class ChangeIn(BaseModel):
 @router.post("/password/change")
 def change_password(body: ChangeIn, ctx: Ctx = Depends(get_ctx)):
     if ctx.user.password_hash and not verify_password(body.current_password, ctx.user.password_hash):
-        raise HTTPException(401, "Your current password is wrong")
+        raise HTTPException(400, "Your current password is wrong")
     _strong(body.new_password)
     ctx.user.password_hash = hash_password(body.new_password)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "account.password_changed", "user", ctx.user.id)
+    return _only_this_device(ctx)  # whoever knew the old password is signed out
+
+
+def _only_this_device(ctx: Ctx) -> dict:
+    """End every session of this person and give the device that asked a new one. Commits."""
+    ctx.user.session_version = User.session_version + 1
+    ctx.db.commit()
+    ctx.db.refresh(ctx.user)
+    return {"ok": True, "token": make_token(ctx.user, ctx.membership.id, _lifetime(ctx.role), amr=ctx.amr)}
+
+
+@router.post("/sign-out-everywhere")
+def sign_out_everywhere(ctx: Ctx = Depends(get_ctx)):
+    """Sign out every other phone and computer (a lost phone, a shared computer), in every school, and in the
+    partner portal. Works for staff, parents and learners."""
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "account.signed_out_everywhere", "user", ctx.user.id)
+    return _only_this_device(ctx)
+
+
+@router.post("/phone/request")
+def phone_request(user: User = Depends(get_user), db: Session = Depends(get_db)):
+    """Text a code to the signed-in person's own phone, to prove they hold it. Not scoped to a school, so the code
+    never shows in a school's message log."""
+    if user.password_tenant_id is None:
+        raise HTTPException(409, "Your phone is already confirmed")
+    s, key = get_settings(), f"V{user.phone}"
+    if db.scalar(select(func.count(OtpCode.id)).where(OtpCode.phone == key, OtpCode.created_at >= now()
+                                                          - timedelta(hours=1))) >= 3:
+        raise HTTPException(429, "Too many codes requested. Wait an hour and try again.")
+    code = new_otp()
+    db.add(OtpCode(phone=key, code_hash=hash_otp(key, code), channels="sms",
+                       expires_at=now() + timedelta(seconds=s.otp_ttl_seconds)))
+    messaging.send(db, None, user.phone, f"Your ElimuBora code to confirm this phone is {code}. If you did "
+                   "not ask for it, do not share it with anyone.", kind="otp")
+    db.commit()
+    return {"sent": True, **({"debug_code": code} if s.debug else {})}
+
+
+class PhoneIn(BaseModel):
+    code: str
+
+
+@router.post("/phone/confirm")
+def phone_confirm(body: PhoneIn, ctx: Ctx = Depends(get_ctx)):
+    """From now on the password also opens this person's other schools and their parent account."""
+    key = f"V{ctx.user.phone}"
+    otp = ctx.db.scalar(select(OtpCode).where(OtpCode.phone == key, OtpCode.used.is_(False))
+                        .order_by(OtpCode.id.desc()).limit(1).with_for_update())
+    if otp is None or otp.expires_at < now():
+        raise HTTPException(400, "Code expired. Request a new one.")
+    if otp.attempts >= 5:
+        raise HTTPException(429, "Too many wrong attempts. Request a new code.")
+    if otp.code_hash != hash_otp(key, body.code.strip()):
+        otp.attempts += 1
+        ctx.db.commit()
+        raise HTTPException(400, "Wrong code")
+    otp.used, ctx.user.password_tenant_id = True, None
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "account.phone_confirmed", "user", ctx.user.id)
     ctx.db.commit()
     return {"ok": True}
 
@@ -249,7 +310,9 @@ def reset_password(body: ResetIn, db: Session = Depends(get_db)):
             raise HTTPException(401, "Wrong authenticator code")
     _strong(body.new_password)
     otp.used = True
-    user.password_hash = hash_password(body.new_password)
+    # the code proved they hold the phone, so this password is theirs everywhere
+    user.password_hash, user.password_tenant_id = hash_password(body.new_password), None
+    user.session_version = User.session_version + 1  # a reset ends every open session
     db.commit()
     throttle.clear(f"login:{phone}")
     return {"ok": True}
