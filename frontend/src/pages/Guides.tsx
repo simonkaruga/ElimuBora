@@ -18,7 +18,7 @@ function Top() {
   return (
     <header className="gd-top">
       <div className="gd-wrap gd-top-in">
-        <Link to="/" className="lp-logo"><img src="/icon.svg" alt="" width={28} height={28} /> ElimuBora</Link>
+        <Link to="/" className="lp-logo"><img src="/brand/mark-64.png" alt="" width={28} height={28} /> ElimuBora</Link>
         <nav className="gd-links"><Link to="/guides">Guides</Link><a href="/#pricing">Pricing</a><a href="/#demo">Book a demo</a></nav>
         <Link to="/login?mode=signup" className="btn primary">Start free</Link>
       </div>

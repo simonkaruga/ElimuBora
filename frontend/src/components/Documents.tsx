@@ -107,7 +107,7 @@ export function IdCards({ gradeId, onClose }: { gradeId: string; onClose: () => 
       <div className="id-cards">
         {data.cards.map((c: Json) => (
           <div key={c.id} className="id-card">
-            <div className="id-card-top"><img src="/icon.svg" width={18} alt="" /> {data.school}</div>
+            <div className="id-card-top"><img src="/brand/mark-64.png" width={18} alt="" /> {data.school}</div>
             <div className="id-card-body">
               {c.photo ? <AuthImg path={`/learners/${c.id}/photo`} alt="" className="id-photo" /> : <div className="id-photo">Photo</div>}
               <div>

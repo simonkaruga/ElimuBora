@@ -19,7 +19,7 @@ export default function Platform() {
   return (
     <div style={{ minHeight: "100vh" }}>
       <header className="topbar" style={{ background: "var(--brand-950)", color: "#fff", borderColor: "transparent" }}>
-        <div className="row"><img src="/icon.svg" width={26} alt="" /><strong>ElimuBora partner portal</strong><span className="small" style={{ opacity: .75 }}>Avinaya</span><Badge tone={me.role === "admin" ? "blue" : "green"}>{me.role}</Badge></div>
+        <div className="row"><img src="/brand/mark-64.png" width={26} alt="" /><strong>ElimuBora partner portal</strong><span className="small" style={{ opacity: .75 }}>Avinaya</span><Badge tone={me.role === "admin" ? "blue" : "green"}>{me.role}</Badge></div>
         <div className="row"><span className="small">{me.full_name}{me.agent_code && <> · code <strong>{me.agent_code}</strong></>}</span>
           <button className="btn sm" onClick={out}>Sign out</button></div>
       </header>
@@ -93,7 +93,7 @@ function PlatformLogin({ onIn }: { onIn: (r: Json) => void }) {
   return (
     <div className="auth-form" style={{ minHeight: "100vh" }}>
       <div className="card card-pad stack">
-        <div className="brand" style={{ color: "var(--brand-900)", padding: 0 }}><img src="/icon.svg" alt="" /> Partner portal</div>
+        <div className="brand" style={{ color: "var(--brand-900)", padding: 0 }}><img src="/brand/mark-64.png" alt="" /> Partner portal</div>
         <p className="muted" style={{ margin: 0 }}>For Avinaya staff and ElimuBora sales agents. Schools sign in at <a href="/login">/login</a>.</p>
         {err && <Alert tone="error">{err}</Alert>}
         <form className="form" onSubmit={submit}>

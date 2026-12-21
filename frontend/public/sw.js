@@ -2,8 +2,8 @@
 // The app's own files (/assets/..., named by their content) are kept for good and served from here first. Pages
 // are fetched fresh when possible and fall back to the kept copy. API answers are never kept here: the app keeps
 // the last good copy of each page itself, per signed-in person, and clears it on sign-out.
-const CACHE = "elimubora-shell-v3";
-const SHELL = ["/", "/app.html", "/icon.svg", "/manifest.webmanifest"];
+const CACHE = "elimubora-shell-v4";
+const SHELL = ["/", "/app.html", "/brand/mark-64.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));

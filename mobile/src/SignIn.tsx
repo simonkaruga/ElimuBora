@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
 import { api, Json, saveToken } from "./api";
 import { c, school } from "./theme";
 import { Button, Card, Field, Notice, Row, s } from "./ui";
@@ -33,6 +33,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 72, gap: 20 }} keyboardShouldPersistTaps="handled">
         <View style={{ gap: 6 }}>
+          {!school.name && <Image source={require("../assets/logo.png")} style={{ width: 64, height: 64, marginBottom: 6 }} accessibilityIgnoresInvertColors />}
           <Text style={{ fontSize: 30, fontWeight: "800", color: c.brand }}>{school.name || "ElimuBora"}</Text>
           <Text style={s.muted}>Fees, results and school news for parents.</Text>
         </View>

@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Draw the app icons: a white open book on the school's colour. Needs ImageMagick (convert).
-#   scripts/make-icons.sh                       ElimuBora's Roman red, into assets/
+# Draw a school's own app icons: a white open book on the school's colour. Needs ImageMagick (convert).
 #   scripts/make-icons.sh "#1d4ed8" brands/baraka   a school's own colour, for its own build
+# ElimuBora's own icons in assets/ are made from the ElimuBora logo, not drawn here: this script never writes there.
 set -euo pipefail
-colour="${1:-#a3172c}"
-out="${2:-$(dirname "$0")/../assets}"
+if [ $# -lt 2 ]; then
+  echo "usage: scripts/make-icons.sh <colour> <folder>   e.g. \"#1d4ed8\" brands/baraka" >&2
+  echo "(assets/ holds ElimuBora's logo icons and is left alone)" >&2
+  exit 1
+fi
+colour="$1"
+out="$2"
+case "$(cd "$(dirname "$out")" 2>/dev/null && pwd)/$(basename "$out")" in
+  "$(cd "$(dirname "$0")/.." && pwd)/assets") echo "refusing to overwrite ElimuBora's logo icons in assets/" >&2; exit 1 ;;
+esac
 mkdir -p "$out"
 
 # The book, drawn on a 1024 square: two pages with a gap for the spine, and two lines of text on each.

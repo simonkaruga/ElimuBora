@@ -58,7 +58,7 @@ export default function Apply() {
 function Shell({ title, sub, children }: { title?: string; sub?: string; children: React.ReactNode }) {
   return (
     <div style={{ maxWidth: 820, margin: "0 auto", padding: "32px 16px" }}>
-      <div className="row" style={{ marginBottom: 20 }}><img src="/icon.svg" width={32} alt="" /><div><h1 style={{ margin: 0, fontSize: 22 }}>{title || "Admissions"}</h1>{sub && <div className="muted">{sub}</div>}</div></div>
+      <div className="row" style={{ marginBottom: 20 }}><img src="/brand/mark-64.png" width={32} alt="" /><div><h1 style={{ margin: 0, fontSize: 22 }}>{title || "Admissions"}</h1>{sub && <div className="muted">{sub}</div>}</div></div>
       <div className="card card-pad">{children}</div>
       <div className="muted small" style={{ textAlign: "center", marginTop: 16 }}>Powered by ElimuBora</div>
     </div>

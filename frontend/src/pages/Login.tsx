@@ -99,7 +99,7 @@ export default function Login() {
   return (
     <div className="signin">
       <header className="signin-top">
-        <a href="/" className="signin-brand"><img src="/icon.svg" alt="" width={30} height={30} /> ElimuBora</a>
+        <a href="/" className="signin-brand"><img src="/brand/mark-64.png" alt="" width={30} height={30} /> ElimuBora</a>
         <a href="/" className="signin-home">‹ Home</a>
       </header>
       <div className="signin-stage">
