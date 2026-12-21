@@ -217,7 +217,11 @@ def save_marks(exam_id: int, body: MarksIn, ctx: Ctx = Depends(require(*ACADEMIC
 
 @router.get("/exams/{exam_id}/analysis")
 def exam_analysis(exam_id: int, ctx: Ctx = Depends(require(*STAFF))):
-    return academics.analyse_exam(ctx.db, ctx.get(Exam, exam_id))
+    out = academics.analyse_exam(ctx.db, ctx.get(Exam, exam_id))
+    if ctx.role not in (*ADMIN, "deputy"):  # teachers see results, not colleagues ranked against each other
+        out["teachers"] = []
+        out["matrix"] = [{**c, "teacher": None} for c in out["matrix"]]
+    return out
 
 
 # ---------------------------------------------------------------- report cards

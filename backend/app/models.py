@@ -1454,8 +1454,8 @@ class AuthThrottle(Base):
 # =========================================================================== Phase 7: files, question bank, timetable
 
 class LmsFile(Base):
-    """A file on homework, on shared notes, or handed in by a learner. Exactly one owner is set. The bytes live in
-    the database so tenant isolation and backups cover them; `data` is only loaded when the file is opened."""
+    """A file on homework, on shared notes, or handed in by a learner. Exactly one owner is set. The bytes are in
+    `data` (loaded only when the file is opened) or, with ELIMU_FILE_STORAGE=s3, in the bucket under storage_key."""
 
     __tablename__ = "lms_files"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -1466,7 +1466,8 @@ class LmsFile(Base):
     filename: Mapped[str] = mapped_column(String(200))
     content_type: Mapped[str] = mapped_column(String(100))
     size: Mapped[int] = mapped_column(Integer)
-    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    storage_key: Mapped[str | None] = mapped_column(String(80), unique=True)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -1949,7 +1950,8 @@ class LearnerPhoto(Base):
     learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id", ondelete="CASCADE"), unique=True)
     content_type: Mapped[str] = mapped_column(String(40))
     size: Mapped[int] = mapped_column(Integer)
-    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    storage_key: Mapped[str | None] = mapped_column(String(80), unique=True)
     uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -1999,3 +2001,58 @@ class EtimsInvoice(Base):
     tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# --------------------------------------------------------------------------- push notifications (parent app)
+
+class PushDevice(Base):
+    """A phone with the parent app signed in. Belongs to the person, not a school, like memberships."""
+
+    __tablename__ = "push_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(200), unique=True)  # ExponentPushToken[...]
+    platform: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PushMessage(Base):
+    """Outbox: written in the same transaction as the event (a receipt, a notice), sent by the worker, so a
+    slow push service never holds up a payment and a rolled-back payment never notifies anyone."""
+
+    __tablename__ = "push_outbox"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(200))
+    title: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(String(1000))
+    kind: Mapped[str] = mapped_column(String(30))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)  # pending, sent, failed
+    attempts: Mapped[int] = mapped_column(default=0)
+    error: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentPayout(Base):
+    """An agent's commission sent to their phone by M-Pesa B2C from Avinaya's own shortcode (ELIMU_MPESA_B2C_*).
+    Same states as a salary payout: sending, sent, paid, failed, unknown (never sent again on its own)."""
+
+    __tablename__ = "agent_payouts"
+    __table_args__ = (Index("uq_agent_payout_live", "commission_id", unique=True,
+                            postgresql_where="status <> 'failed'"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    commission_id: Mapped[int] = mapped_column(ForeignKey("agent_commissions.id", ondelete="CASCADE"))
+    agent_id: Mapped[int] = mapped_column(ForeignKey("platform_users.id"), index=True)
+    phone: Mapped[str] = mapped_column(String(20))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(10), default="sending")
+    originator_id: Mapped[str] = mapped_column(String(64), unique=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    receipt: Mapped[str | None] = mapped_column(String(30))
+    result_desc: Mapped[str | None] = mapped_column(String(300))
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

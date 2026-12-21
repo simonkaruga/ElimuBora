@@ -15,7 +15,7 @@ from ..deps import ACADEMIC, ADMIN, STAFF, Ctx, require
 from ..models import (Assignment, Grade, Learner, LearnerAccount, LearnerPhoto, LmsFile, LmsResource, Membership, Quiz, QuizAttempt,
                       QuizQuestion, Stream, Subject, Submission, Tenant, User)
 from ..security import hash_otp, make_token
-from ..services import billing, files, messaging
+from ..services import billing, files, messaging, push
 from ..util import audit, now
 from .auth import _lifetime, _membership_out
 from .parent import my_learner_ids
@@ -242,6 +242,9 @@ def add_assignment(body: AssignmentIn, ctx: Ctx = Depends(require(*TEACH))):
     ctx.db.add(a)
     ctx.db.flush()
     sent = 0
+    for l in _class_learners(ctx.db, ctx.tenant_id, a.grade_id, a.stream_id):  # app users hear even without SMS
+        push.to_guardians(ctx.db, [l.id], ctx.tenant.name, f"New homework for {l.first_name}: {a.title}, due "
+                          f"{a.due_on:%a %d %b}.", "homework", {"learner_id": l.id, "screen": "homework"})
     if sms:
         for l in _class_learners(ctx.db, ctx.tenant_id, a.grade_id, a.stream_id):
             for phone in messaging.guardian_phones(ctx.db, l.id, primary_only=True):

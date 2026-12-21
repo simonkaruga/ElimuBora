@@ -209,7 +209,7 @@ def get_photo(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     p = ctx.db.scalar(select(LearnerPhoto).where(LearnerPhoto.learner_id == l.id))
     if p is None:
         raise HTTPException(404, "No photo yet")
-    return files.as_image(p.content_type, p.data)
+    return files.as_image(p.content_type, files.contents(p))
 
 
 @router.put("/{learner_id}/photo")
@@ -221,7 +221,8 @@ def put_photo(learner_id: int, file: UploadFile = File(...), ctx: Ctx = Depends(
     if p is None:
         p = LearnerPhoto(tenant_id=ctx.tenant_id, learner_id=l.id)
         ctx.db.add(p)
-    p.content_type, p.data, p.size, p.uploaded_by, p.updated_at = ctype, data, len(data), ctx.user.id, now()
+    p.content_type, p.size, p.uploaded_by, p.updated_at = ctype, len(data), ctx.user.id, now()
+    files.keep(p, ctx.tenant_id, data)
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "learner.photo", "learner", l.id, size=len(data))
     try:
         ctx.db.commit()

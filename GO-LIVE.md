@@ -15,6 +15,9 @@ Work through this in order. The accounts take the longest, so apply for them on 
 | Data Commissioner | odpc.go.ke: register Avinaya as a data processor (and controller for its own customers) | A registration certificate | 2–6 weeks |
 | Optional: WhatsApp | Meta Business: verify Avinaya, add a WhatsApp number, create two templates (an *authentication* template for sign-in codes and a *utility* template with one variable `{{1}}`) | Token, phone number id, app secret, template names | 1–2 weeks |
 | Optional: KRA eTIMS | itax.kra.go.ke, for each school that wants signed invoices: register an OSCU device | Branch id, device serial | Per school |
+| Parent app stores | Google Play Console (USD 25 once), Apple Developer (USD 99 a year, as an organisation), Expo (free), Firebase (free, for Android notifications) | Avinaya's store listings and push notifications | Google: 1–3 days, plus 14 days of closed testing on a new personal account. Apple: 1–2 weeks with a D-U-N-S number |
+| File storage | Cloudflare R2, AWS S3 or Backblaze B2: a **private** bucket and a key for it | Homework files and photos off the database | Same day |
+| Optional: M-Pesa B2C | Safaricom Daraja: B2C on Avinaya's shortcode (initiator and security credential) | Paying agents' commission from the portal; also salaries for schools without their own keys | 1–3 weeks |
 | Optional: Claude | console.anthropic.com | API key for the smart assistant (the rule-based one works without it) | Same day |
 
 **Never paste keys into a chat, an email or a document.** They go only into `app.env` on the server.
@@ -96,6 +99,29 @@ Also point a free uptime monitor (e.g. UptimeRobot) at `https://www.your-domain.
 **Virus scanning** (recommended): `docker compose --profile https --profile antivirus up -d`, then
 `ELIMU_CLAMAV_HOST=clamav` in `app.env`.
 
+**File storage** (before schools upload much homework)
+```
+ELIMU_FILE_STORAGE=s3
+ELIMU_S3_ENDPOINT=https://…
+ELIMU_S3_BUCKET=…
+ELIMU_S3_REGION=auto
+ELIMU_S3_ACCESS_KEY=…
+ELIMU_S3_SECRET_KEY=…
+```
+```sh
+docker compose exec backend python -m app.manage test-storage
+docker compose exec backend python -m app.manage move-files      # what is already in the database
+```
+Turn on versioning for the bucket, or copy it off-site: the nightly backup no longer includes these files.
+
+**Parent app**: follow `mobile/README.md` (set the server address, `eas init`, the Firebase file for Android
+notifications, then `eas build` and `eas submit`). Test on a real phone: a cash receipt recorded on the website
+must arrive as a notification within seconds.
+
+**Agents' commission by M-Pesa** (optional): `ELIMU_MPESA_B2C_SHORTCODE`, `ELIMU_MPESA_B2C_INITIATOR` and
+`ELIMU_MPESA_B2C_SECURITY_CREDENTIAL` for Avinaya's own shortcode. Send the first one for a small amount and check
+the receipt in the portal against Avinaya's M-Pesa statement.
+
 **Off-site backups**: set `BACKUP_REMOTE` in `.env` and the bucket details in `rclone.env` (see the README's
 Backups section). Then restore one backup to a spare machine once, to prove it works.
 
@@ -104,6 +130,8 @@ Backups section). Then restore one backup to a spare machine once, to prove it w
 - [ ] `python -m app.manage check` shows no "must fix" items
 - [ ] A real KES 1 STK prompt and a real paybill payment both arrived and matched
 - [ ] A real SMS sign-in code arrived on a parent's phone
+- [ ] The parent app, installed from a test build, signed in, paid KES 1 and got the receipt as a notification
+- [ ] `test-storage` passed and existing files were moved (`move-files`)
 - [ ] `test-alert` reached your phone; the uptime monitor is on
 - [ ] Backups run nightly (Partner portal › System) and one restore was tried, including a restore to a chosen minute (`backup pitr`)
 - [ ] Optional but recommended: a standby database on a second server (README › Standby database)

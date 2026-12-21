@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from ..deps import STAFF, Ctx, require
 from ..models import AttendanceRecord, Learner, Stream
-from ..services import messaging
+from ..services import messaging, push
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -65,6 +65,10 @@ def save_register(body: RegisterIn, ctx: Ctx = Depends(require(*STAFF))):
         if m.status == "absent" and was != "absent":
             newly_absent.append(learners[m.learner_id])
     sms = 0
+    if body.day == date.today() and not body.notify_absent:  # no SMS asked for: app users still hear
+        for l in newly_absent:
+            push.to_guardians(ctx.db, [l.id], ctx.tenant.name, f"{l.first_name} was marked absent today "
+                              f"({body.day:%d %b}).", "absence", {"learner_id": l.id})
     if body.notify_absent and body.day == date.today():
         template = (ctx.tenant.settings or {}).get("absence_template") or \
             "{school}: {learner} was marked absent today ({date})."

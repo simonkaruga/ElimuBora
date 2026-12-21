@@ -87,6 +87,15 @@ export function Privacy() {
       <p>You may ask to see the data held about you or your child, to have mistakes corrected, to have data deleted when
         it is no longer needed, and to object to its use. Ask the school first; {COMPANY} will help the school answer. You
         can also complain to the Office of the Data Protection Commissioner (odpc.go.ke).</p>
+
+      <h2 id="delete">Deleting your parent app account</h2>
+      <p>To delete your ElimuBora parent account, ask the school office, or call or WhatsApp {COMPANY} on{" "}
+        <a href={`tel:${PHONE}`}>{PHONE_SHOWN}</a> from the phone number you sign in with. Within 30 days we remove your
+        sign-in, the phones registered for notifications and your saved sessions. Signing out on the app removes that
+        phone from notifications straight away.</p>
+      <p>Your child's school records (fees paid, receipts, results) belong to the school and stay with it, because the
+        school must keep financial and academic records by law. Ask the school if you want your contact details there
+        changed or removed.</p>
     </Doc>
   );
 }

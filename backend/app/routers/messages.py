@@ -10,7 +10,7 @@ from ..security import secret_matches
 from ..db import get_db
 from ..deps import ADMIN, STAFF, Ctx, require
 from ..models import Guardian, Learner, LearnerGuardian, Message, Notice, Tenant
-from ..services import balances, billing, jobs, messaging
+from ..services import balances, billing, jobs, messaging, push
 from ..util import audit, kes, normalize_phone
 
 router = APIRouter(prefix="/api/messages", tags=["messages"])
@@ -118,6 +118,11 @@ def create_notice(body: NoticeIn, ctx: Ctx = Depends(require(*ADMIN, "deputy", "
     n = Notice(tenant_id=ctx.tenant_id, title=body.title, body=body.body, grade_id=body.grade_id,
                created_by=ctx.user.id)
     ctx.db.add(n)
+    q = select(Learner.id).where(Learner.tenant_id == ctx.tenant_id, Learner.status == "active")
+    if body.grade_id:
+        q = q.where(Learner.grade_id == body.grade_id)
+    push.to_guardians(ctx.db, ctx.db.scalars(q).all(), ctx.tenant.name, f"{body.title}. {body.body}"[:300], "notice",
+                      {"screen": "notices"})
     sent, job = 0, None
     if body.also_sms:
         res = bulk(BulkIn(body=f"{ctx.tenant.name}: {body.title}. {body.body}"[:918],

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import (AssessmentResult, AssessmentTask, AttendanceRecord, Exam, GradeBand, GradingScheme, Learner,
-                      Mark, RubricLevel, Subject, Term)
+                      Mark, RubricLevel, Stream, Subject, TeachingLoad, Term, User)
 from . import balances
 
 
@@ -52,10 +52,18 @@ def analyse_exam(db: Session, exam: Exam) -> dict:
     previous = db.scalar(select(Exam).where(Exam.tenant_id == exam.tenant_id, Exam.grade_id == exam.grade_id,
                                             Exam.id < exam.id).order_by(Exam.id.desc()))
     prev_means = {}
+    prev_subj: dict[int, list[float]] = defaultdict(list)  # subject -> scores in the previous exam
+    prev_cell: dict[tuple, list[float]] = defaultdict(list)  # (stream, subject) -> scores in the previous exam
     if previous:
         pm = defaultdict(list)
-        for m in db.scalars(select(Mark).where(Mark.exam_id == previous.id)):
-            pm[m.learner_id].append(m.score / previous.out_of * 100)
+        prev_marks = db.scalars(select(Mark).where(Mark.exam_id == previous.id)).all()
+        prev_streams = dict(db.execute(select(Learner.id, Learner.stream_id).where(
+            Learner.id.in_({m.learner_id for m in prev_marks}) if prev_marks else Learner.id == -1)).all())
+        for m in prev_marks:
+            v = m.score / previous.out_of * 100
+            pm[m.learner_id].append(v)
+            prev_subj[m.subject_id].append(v)
+            prev_cell[(prev_streams.get(m.learner_id), m.subject_id)].append(v)
         prev_means = {k: mean(v) for k, v in pm.items()}
 
     rows = []
@@ -86,7 +94,8 @@ def analyse_exam(db: Session, exam: Exam) -> dict:
         b = band_for(bands, mean(vals))
         subject_stats.append({"subject_id": sid, "code": subjects[sid].code, "name": subjects[sid].name,
                               "entries": len(vals), "mean": round(mean(vals), 2), "mean_grade": b.label if b else None,
-                              "highest": round(max(vals), 1), "lowest": round(min(vals), 1)})
+                              "highest": round(max(vals), 1), "lowest": round(min(vals), 1),
+                              "deviation": _change(vals, prev_subj.get(sid))})
     subject_stats.sort(key=lambda r: -r["mean"])
     stream_stats = [{"stream": learners[next(iter(v))].stream.name if learners[next(iter(v))].stream else "—",
                      "entries": len(v), "mean": round(mean(v.values()), 2)} for v in by_stream.values() if v]
@@ -94,12 +103,58 @@ def analyse_exam(db: Session, exam: Exam) -> dict:
     grade_dist = defaultdict(int)
     for r in rows:
         grade_dist[r["mean_grade"]] += 1
-    improvers = sorted([r for r in rows if r["deviation"] is not None], key=lambda r: -r["deviation"])[:10]
+    matrix, teachers = _by_teacher(db, exam, bands, subjects, learners, per_learner, prev_cell)
+    improvers = sorted([r for r in rows if r["deviation"] and r["deviation"] > 0], key=lambda r: -r["deviation"])[:10]
     return {"exam": {"id": exam.id, "name": exam.name, "out_of": exam.out_of, "scheme": scheme.name},
             "previous_exam": previous.name if previous else None,
             "entries": len(rows), "mean": round(mean(means.values()), 2) if means else None,
             "learners": rows, "subjects": subject_stats, "streams": stream_stats,
-            "grade_distribution": dict(grade_dist), "top_improvers": improvers}
+            "grade_distribution": dict(grade_dist), "top_improvers": improvers,
+            "matrix": matrix, "teachers": teachers}
+
+
+def _change(now: list[float], before: list[float] | None) -> float | None:
+    """How far a group's mean moved since the previous exam, in percentage points. None without a previous exam."""
+    return round(mean(now) - mean(before), 2) if now and before else None
+
+
+def _by_teacher(db: Session, exam: Exam, bands, subjects: dict, learners: dict, per_learner: dict,
+                prev_cell: dict) -> tuple[list[dict], list[dict]]:
+    """The stream-by-subject grid, each cell with its teacher, and each teacher's results across their classes.
+    Who teaches what comes from the timetable's teaching loads."""
+    cells: dict[tuple, list[float]] = defaultdict(list)
+    for lid, s in per_learner.items():
+        for sid, v in s.items():
+            if sid in subjects:
+                cells[(learners[lid].stream_id, sid)].append(v)
+    stream_ids = {k[0] for k in cells if k[0] is not None}
+    streams = {s.id: s.name for s in db.scalars(select(Stream).where(Stream.id.in_(stream_ids)))} if stream_ids else {}
+    loads = {(l.stream_id, l.subject_id): l.teacher_id for l in db.scalars(select(TeachingLoad).where(
+        TeachingLoad.tenant_id == exam.tenant_id, TeachingLoad.stream_id.in_(stream_ids)))} if stream_ids else {}
+    tids = {t for t in loads.values() if t}
+    names = {u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_(tids)))} if tids else {}
+
+    matrix, mine = [], defaultdict(lambda: {"now": [], "before": [], "classes": []})
+    for (stream_id, sid), vals in cells.items():
+        tid = loads.get((stream_id, sid))
+        b = band_for(bands, mean(vals))
+        matrix.append({"stream_id": stream_id, "stream": streams.get(stream_id, "—"), "code": subjects[sid].code,
+                       "mean": round(mean(vals), 2), "mean_grade": b.label if b else None, "entries": len(vals),
+                       "teacher": names.get(tid), "deviation": _change(vals, prev_cell.get((stream_id, sid)))})
+        if tid:
+            t = mine[tid]
+            t["now"] += vals
+            t["before"] += prev_cell.get((stream_id, sid), [])
+            t["classes"].append(f"{streams.get(stream_id, '—')} {subjects[sid].code}")
+    matrix.sort(key=lambda c: (c["stream"], c["code"]))
+    teachers = []
+    for tid, t in mine.items():
+        b = band_for(bands, mean(t["now"]))
+        teachers.append({"teacher_id": tid, "name": names.get(tid, "—"), "classes": sorted(t["classes"]),
+                         "entries": len(t["now"]), "mean": round(mean(t["now"]), 2),
+                         "mean_grade": b.label if b else None, "deviation": _change(t["now"], t["before"])})
+    teachers.sort(key=lambda r: -r["mean"])
+    return matrix, teachers
 
 
 def cbe_summary(db: Session, learner_id: int, term_id: int) -> list[dict]:

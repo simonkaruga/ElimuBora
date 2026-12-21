@@ -17,7 +17,7 @@ import time
 from . import migrate
 from .config import get_settings
 from .db import SessionLocal
-from .services import billing, errors, etims, jobs, system
+from .services import billing, errors, etims, jobs, push, system
 
 log = logging.getLogger("app.worker")
 POLL_SECONDS = 2.0
@@ -48,6 +48,12 @@ def _etims() -> None:
             log.info("eTIMS: %s invoice(s) signed", n)
 
 
+def _push() -> None:
+    with SessionLocal() as db:
+        if n := push.send_pending(db):
+            log.info("push: %s notification(s) sent", n)
+
+
 def _tidy() -> None:
     with SessionLocal() as db:
         system.tidy(db)
@@ -70,6 +76,7 @@ def loop(stop: threading.Event | None = None) -> None:
     _wait_for_schema(stop)
     log.info("job worker started")
     chores = [("heartbeat", _beat, 30), ("alerts", _watch, 60), ("tidy", _tidy, 86400), ("etims", _etims, 30),
+              ("push", _push, 3),
               ("billing sweep", sweep, get_settings().billing_sweep_minutes * 60)]
     due = {name: 0.0 for name, _, _ in chores}
     while not stop.is_set():

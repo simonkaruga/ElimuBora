@@ -15,7 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import PayrollRun, SalaryPayout, SchoolPayoutKeys
+from ..models import (AgentCommission, AgentPayout, PayrollRun, PlatformUser, SalaryPayout, SchoolPayoutKeys,
+                      User)
 from ..security import unseal
 from ..util import normalize_phone, now
 from . import ledger, mpesa
@@ -63,7 +64,7 @@ def payout_out(p: SalaryPayout) -> dict:
             "done_at": p.done_at}
 
 
-def _request(p: SalaryPayout, remarks: str, keys: Keys | None) -> tuple[str | None, str]:
+def _request(p, remarks: str, keys: Keys | None, command: str = "SalaryPayment") -> tuple[str | None, str]:
     """Ask Safaricom to send the money. Returns (ConversationID, OriginatorConversationID)."""
     s = get_settings()
     if s.mpesa_env == "simulate":
@@ -73,7 +74,7 @@ def _request(p: SalaryPayout, remarks: str, keys: Keys | None) -> tuple[str | No
     r = httpx.post(f"{mpesa._base()}/mpesa/b2c/v3/paymentrequest", timeout=20,
                    headers={"Authorization": f"Bearer {mpesa._token(keys.auth)}"},
                    json={"OriginatorConversationID": p.originator_id, "InitiatorName": keys.initiator,
-                         "SecurityCredential": keys.credential, "CommandID": "SalaryPayment",
+                         "SecurityCredential": keys.credential, "CommandID": command,
                          "Amount": p.amount_cents // 100, "PartyA": keys.shortcode, "PartyB": p.phone,
                          "Remarks": remarks[:100], "QueueTimeOutURL": mpesa.callback_url("b2c/timeout"),
                          "ResultURL": mpesa.callback_url("b2c/result"), "Occasion": remarks[:100]})
@@ -167,6 +168,8 @@ def _paid(db: Session, p: SalaryPayout, receipt: str | None, desc: str | None) -
 def handle_result(db: Session, body: dict) -> SalaryPayout | None:
     res = body.get("Result") or {}
     p = _find(db, res)
+    if p is None:
+        return _agent_result(db, res)
     if p is None or p.status in ("paid", "failed"):
         return p  # not ours, or already handled: Safaricom may send the same result twice
     if str(res.get("ResultCode")) == "0":
@@ -180,7 +183,7 @@ def handle_result(db: Session, body: dict) -> SalaryPayout | None:
 
 
 def handle_timeout(db: Session, body: dict) -> SalaryPayout | None:
-    p = _find(db, body.get("Result") or body)
+    p = _find(db, body.get("Result") or body) or _find_agent(db, body.get("Result") or body)
     if p is not None and p.status == "sent":
         p.status, p.result_desc = "unknown", "Safaricom timed out. Check the M-Pesa statement before paying again."
         db.flush()
@@ -215,3 +218,89 @@ def simulated_result(p: SalaryPayout, success: bool = True) -> dict:
                            {"Key": "TransactionAmount", "Value": p.amount_cents / 100},
                            {"Key": "TransactionReceipt", "Value": "S" + uuid.uuid4().hex[:9].upper()},
                            {"Key": "ReceiverPartyPublicName", "Value": f"{p.phone} - Staff"}]}}}
+
+
+# ----------------------------------------------------------------------------------------- agents' commission
+
+def _find_agent(db: Session, res: dict) -> AgentPayout | None:
+    ids = [i for i in (res.get("OriginatorConversationID"), res.get("ConversationID")) if i]
+    if not ids:
+        return None
+    return db.scalar(select(AgentPayout).where(AgentPayout.originator_id.in_(ids) |
+                                               AgentPayout.conversation_id.in_(ids)).with_for_update())
+
+
+def _agent_paid(db: Session, p: AgentPayout, receipt: str | None, desc: str | None) -> None:
+    p.status, p.receipt, p.result_desc, p.done_at = "paid", (receipt or "")[:30] or None, (desc or "")[:300], now()
+    c = db.get(AgentCommission, p.commission_id)
+    c.status, c.paid_on = "paid", datetime.now(mpesa.EAT).date()
+
+
+def _agent_result(db: Session, res: dict) -> AgentPayout | None:
+    p = _find_agent(db, res)
+    if p is None or p.status in ("paid", "failed"):
+        return p
+    if str(res.get("ResultCode")) == "0":
+        params = {i.get("Key"): i.get("Value") for i in
+                  (res.get("ResultParameters") or {}).get("ResultParameter", []) if isinstance(i, dict)}
+        _agent_paid(db, p, str(params.get("TransactionReceipt") or res.get("TransactionID") or ""), res.get("ResultDesc"))
+    else:
+        p.status, p.result_desc, p.done_at = "failed", str(res.get("ResultDesc") or "Failed")[:300], now()
+    db.flush()
+    return p
+
+
+def agent_payout_out(p: AgentPayout) -> dict:
+    return {"id": p.id, "commission_id": p.commission_id, "phone": p.phone, "amount_cents": p.amount_cents,
+            "status": p.status, "receipt": p.receipt, "result": p.result_desc, "created_at": p.created_at,
+            "done_at": p.done_at}
+
+
+def pay_commission(db: Session, commission_id: int, user_id: int) -> AgentPayout:
+    """Send one commission to the agent's phone from Avinaya's shortcode. Written down before the money moves;
+    a commission with a payout under way or done cannot be sent again."""
+    c = db.get(AgentCommission, commission_id, with_for_update=True)
+    if c is None:
+        raise PayoutError("Commission not found")
+    if c.status == "paid":
+        raise PayoutError("This commission is already paid")
+    if db.scalar(select(AgentPayout.id).where(AgentPayout.commission_id == c.id, AgentPayout.status != "failed")):
+        raise PayoutError("A payment for this commission is already under way: wait for its result")
+    keys = keys_for(None, None)  # Avinaya's own B2C account, never a school's
+    if get_settings().mpesa_env != "simulate" and keys is None:
+        raise PayoutError("Avinaya's M-Pesa B2C account is not set up (ELIMU_MPESA_B2C_*)")
+    agent = db.get(PlatformUser, c.agent_id)
+    user = db.get(User, agent.user_id) if agent else None
+    phone = normalize_phone(user.phone or "") if user else None
+    amount = c.amount_cents // 100 * 100  # M-Pesa pays whole shillings
+    if not phone:
+        raise PayoutError("The agent has no phone number")
+    if amount < 100:
+        raise PayoutError("Nothing to pay")
+    p = AgentPayout(commission_id=c.id, agent_id=c.agent_id, phone=phone, amount_cents=amount,
+                    originator_id=f"EBA-{uuid.uuid4().hex}", requested_by=user_id)
+    db.add(p)
+    db.commit()
+    try:
+        p.conversation_id, p.originator_id = _request(p, f"ElimuBora commission {c.id}", keys, "BusinessPayment")
+        p.status = "sent"
+    except PayoutError as exc:
+        p.status, p.result_desc, p.done_at = "failed", str(exc)[:300], now()
+    except httpx.HTTPError:
+        p.status, p.result_desc = "unknown", "No answer from Safaricom. Check the M-Pesa statement."
+    db.commit()
+    if p.status == "sent" and get_settings().mpesa_env == "simulate":
+        _agent_result(db, simulated_result(p)["Result"])
+        db.commit()
+    return p
+
+
+def resolve_agent(db: Session, p: AgentPayout, outcome: str, receipt: str | None) -> None:
+    if p.status not in ("unknown", "sending"):
+        raise PayoutError("Only a payout whose result is unknown can be settled by hand")
+    if outcome == "paid":
+        if not receipt:
+            raise PayoutError("Enter the M-Pesa receipt from the statement")
+        _agent_paid(db, p, receipt, "Confirmed from the M-Pesa statement")
+    else:
+        p.status, p.result_desc, p.done_at = "failed", "Not on the M-Pesa statement", now()

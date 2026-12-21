@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Modal, ScrollView, Text, View } from "react-native";
+import { Modal, Platform, ScrollView, StatusBar, Text, View } from "react-native";
 import { api, Json, kes } from "./api";
 import { c } from "./theme";
 import { Button, Field, Notice, s } from "./ui";
@@ -37,7 +37,7 @@ export function Pay({ child, wallet, onClose, onDone }: { child: Json; wallet?: 
   const done = status && status.status !== "pending";
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView contentContainerStyle={{ padding: 20, gap: 16, backgroundColor: c.bg, flexGrow: 1 }} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 20 + (Platform.OS === "android" ? StatusBar.currentHeight ?? 24 : 0), gap: 16, backgroundColor: c.bg, flexGrow: 1 }} keyboardShouldPersistTaps="handled">
         <Text style={s.h1}>{wallet ? "Top up pocket money" : "Pay fees"}</Text>
         <Text style={s.muted}>{child.name}{!wallet && child.balance_cents > 0 ? ` owes ${kes(child.balance_cents)}` : ""}</Text>
         {!req ? <>

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
-import { api, date, Json, kes, saveToken } from "./api";
-import { Child } from "./Child";
+import { Linking, RefreshControl, ScrollView, Text, View } from "react-native";
+import { API_URL, api, date, Json, kes, phone, saveToken } from "./api";
+import { Child, Tab as ChildTab } from "./Child";
+import { onNotificationTap, registerForPush, unregisterPush } from "./push";
 import { c } from "./theme";
 import { Card, Empty, Loading, Notice, Row, s, Tabs } from "./ui";
 
@@ -13,22 +14,35 @@ export function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [receipts, setReceipts] = useState<Json[] | null>(null);
   const [notices, setNotices] = useState<Json[] | null>(null);
   const [open, setOpen] = useState<Json | null>(null);
+  const [start, setStart] = useState<ChildTab | undefined>(undefined);
+  const [features, setFeatures] = useState<string[] | null>(null);
+  const [tapped, setTapped] = useState<Json | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     setError("");
     try {
-      const [h, r, n] = await Promise.all([api("/parent/children"), api("/parent/receipts"), api("/parent/notices")]);
-      setHome(h); setReceipts(r); setNotices(n);
+      const [h, r, n, me] = await Promise.all([api("/parent/children"), api("/parent/receipts"), api("/parent/notices"), api("/auth/me")]);
+      setHome(h); setReceipts(r); setNotices(n); setFeatures(me.billing?.features ?? null);
       setOpen((o: Json | null) => (o ? h.children.find((x: Json) => x.id === o.id) ?? null : null));
     } catch (e) { setError((e as Error).message); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); registerForPush(); }, [load]);
+  useEffect(() => onNotificationTap(setTapped), []);
+  // A tapped notification opens what it is about: the child's homework, attendance or fees, or the notices.
+  useEffect(() => {
+    if (!tapped || !home) return;
+    const child = tapped.learner_id ? home.children.find((ch: Json) => ch.id === tapped.learner_id) : null;
+    const tabFor: Record<string, ChildTab> = { homework: "homework", quiz: "homework", absence: "attendance", bus: "bus", transport: "bus", wallet: "wallet" };
+    if (child) { setStart(tabFor[tapped.screen] ?? tabFor[tapped.kind] ?? "fees"); setOpen(child); }
+    else { setOpen(null); setTab(tapped.kind === "receipt" ? "receipts" : "notices"); }
+    setTapped(null);
+  }, [tapped, home]);
   const refresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
-  const signOut = async () => { await saveToken(null); onSignedOut(); };
+  const signOut = async () => { await unregisterPush(); await saveToken(null); onSignedOut(); };
 
-  if (open) return <Child child={open} onBack={() => setOpen(null)} onChanged={load} />;
+  if (open) return <Child key={`${open.id}${start}`} child={open} features={features} start={start} onBack={() => { setOpen(null); setStart(undefined); }} onChanged={load} />;
 
   const owed = home ? home.children.reduce((t: number, ch: Json) => t + Math.max(ch.balance_cents, 0), 0) : 0;
   return (
@@ -41,7 +55,7 @@ export function Home({ onSignedOut }: { onSignedOut: () => void }) {
         <Text accessibilityRole="button" onPress={signOut} style={{ color: c.brand, fontSize: 15, padding: 8 }}>Sign out</Text>
       </View>
       {error ? <Notice tone="bad">{error}</Notice> : null}
-      {home && owed > 0 ? <Card style={{ backgroundColor: c.brandSoft, borderColor: c.brandLine }}>
+      {home && owed > 0 && (!features || features.includes("fees")) ? <Card style={{ backgroundColor: c.brandSoft, borderColor: c.brandLine }}>
         <Text style={{ color: c.brandDark, fontSize: 15 }}>Total fees owed</Text>
         <Text style={{ color: c.brandDark, fontSize: 26, fontWeight: "800" }}>{kes(owed)}</Text>
       </Card> : null}
@@ -67,7 +81,9 @@ export function Home({ onSignedOut }: { onSignedOut: () => void }) {
           </Card>
         )))}
       </>}
-      {home?.school?.phone ? <Text style={[s.muted, { textAlign: "center" }]}>School office: {home.school.phone}</Text> : null}
+      {home?.school?.phone ? <Text style={[s.muted, { textAlign: "center" }]}>School office: {phone(home.school.phone)}</Text> : null}
+      <Text accessibilityRole="link" onPress={() => Linking.openURL(`${API_URL}/privacy#delete`)}
+        style={[s.muted, { textAlign: "center", textDecorationLine: "underline", paddingVertical: 8 }]}>Privacy and deleting your account</Text>
     </ScrollView>
   );
 }

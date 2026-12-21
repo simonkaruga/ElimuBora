@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     whatsapp_otp_template: str = ""
     whatsapp_notice_template: str = ""
     whatsapp_template_lang: str = "en"
+    # Parent app push notifications, through Expo's push service (free). "log" only writes them to the log.
+    # Homework files and learner photos: "database" (default) or "s3" for an S3-compatible bucket (R2, S3, B2, MinIO).
+    file_storage: str = "database"
+    s3_endpoint: str = ""  # e.g. https://<account>.r2.cloudflarestorage.com or https://s3.eu-west-1.amazonaws.com
+    s3_bucket: str = ""
+    s3_region: str = "auto"  # R2: auto; AWS: the bucket's region
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_timeout: float = 30.0
+    push_provider: str = "expo"
+    expo_push_url: str = "https://exp.host/--/api/v2/push/send"
+    expo_access_token: str = ""  # only if "enhanced push security" is turned on in the Expo account
     whatsapp_app_secret: str = ""  # when set, inbound webhooks must carry a valid X-Hub-Signature-256
     inbound_sms_token: str = "dev-inbound-sms"  # ?token= on the Africa's Talking callbacks: SMS, delivery reports, USSD
     # Avinaya's platform admins must use two-step sign-in (outside debug): until they turn it on, the partner
@@ -136,6 +148,14 @@ def problems(s: Settings, rls: str = "unknown") -> tuple[list[str], list[str]]:
     if s.mpesa_env != "simulate" and not s.mpesa_b2c_security_credential:
         warn.append("No server-wide B2C keys (ELIMU_MPESA_B2C_*): only schools that saved their own payout keys "
                     "can pay salaries to phones")
+    if s.file_storage not in ("database", "s3"):
+        stop.append("ELIMU_FILE_STORAGE must be database or s3")
+    elif s.file_storage == "s3" and not (s.s3_endpoint and s.s3_bucket and s.s3_access_key and s.s3_secret_key):
+        stop.append("ELIMU_FILE_STORAGE=s3 needs ELIMU_S3_ENDPOINT, ELIMU_S3_BUCKET, ELIMU_S3_ACCESS_KEY and "
+                    "ELIMU_S3_SECRET_KEY")
+    elif s.file_storage == "database":
+        warn.append("Homework files and photos are kept in the database, so backups grow with them: for a big "
+                    "school use ELIMU_FILE_STORAGE=s3 (see README, File storage)")
     if not s.clamav_host:
         warn.append("Uploaded files are not scanned for viruses (ELIMU_CLAMAV_HOST): start the clamav service")
     if s.etims_env == "simulate":

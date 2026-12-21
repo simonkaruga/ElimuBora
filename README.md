@@ -148,15 +148,15 @@ One test needs the API to run as its own database role, so it is skipped with a 
 These are from the master plan and are **not** in this codebase:
 
 - **Phase 3 gaps:** iTax/NSSF/SHA portal uploads are CSVs to upload by hand (no direct API filing); bank salaries are paid by uploading the bank file (no bank API).
-- **Phase 4 gaps:** without a Claude key, the assistant and "ask the data" use rules, so unusual wording gets the menu or a hint. WhatsApp templates must be created and approved in Meta's WhatsApp Manager first, then named in the settings. Agents are paid outside the system.
+- **Phase 4 gaps:** without a Claude key, the assistant and "ask the data" use rules, so unusual wording gets the menu or a hint. WhatsApp templates must be created and approved in Meta's WhatsApp Manager first, then named in the settings. Agents' commission can be sent by M-Pesa B2C from Avinaya's own shortcode (tested in simulate mode only, like salaries), or marked paid after paying another way.
 - **Biometric devices** and photo-to-marks.
 - **Claude gaps:** payment suggestions are still rule-based; report cards generated in bulk get the rule-based draft (Claude drafts one card at a time when the teacher asks). The Claude features were tested against a fake client, not the live API.
-- **Parent app gaps:** the Expo app in [mobile/](mobile/README.md) covers sign-in, fees and M-Pesa payment, report cards, attendance, pocket money, receipts and notices. It has no push notifications, homework, timetable or bus screens yet (parents use the website for those), and no white-label builds per school. It was tested in a web preview against the demo API and bundled for Android, not yet run on a phone. Its icons are Expo's placeholders.
+- **Parent app gaps:** the Expo app in [mobile/](mobile/README.md) has sign-in, fees and M-Pesa payment, report cards, homework and quizzes, timetable, attendance, pocket money, the school bus, receipts, notices and push notifications. A school can have its own build (name, colour, icon, app ID). Parents still use the website for anything else. Push was tested on the server side against a stand-in for Expo's service; a real push needs the Expo project and a store or test build on a phone. The website itself has no browser push yet (it would need the `pywebpush` package).
 - **Phase 5 gaps:** row-level security covers the tables that carry `tenant_id`; their child rows (invoice lines, quiz questions and similar) are reached only through a protected parent, and `memberships`, assistant sessions and agent leads are scoped by the application alone. Sign-in, webhooks, the worker's job claim and the partner portal run before a school is known, so they are not under RLS. Parents sign in with an SMS code to their phone and learners with a PIN; neither has a second factor.
 
 - **Phase 6 gaps:** the pricing table does not say which plan has homework and quizzes, insights, the parent assistant (placed in Core), HR and the library (placed in Complete); change `FEATURES` in `services/billing.py` to move them. The one-trial rule matches phone and email, so a person with a new phone and email can still get a second trial. A refund is written down in the app, but the money is sent by M-Pesa or bank by hand.
 
-- **Phase 7 gaps:** the timetable is placed in Core by judgement (the pricing table does not mention it). The usual lessons a week leave out the pastoral programme and indigenous languages, and there are none for senior school. Homework files are stored in the database, so they are covered by its isolation and backups but make both bigger; virus scanning needs the clamav service running (about 1.5 GB of memory). The full export holds uploaded files too and can be large.
+- **Phase 7 gaps:** the timetable is placed in Core by judgement (the pricing table does not mention it). The usual lessons a week follow the ministry's CBE timetabling guidelines, with the indigenous language (2 a week) in Grades 1-3. The pastoral programme (PPI, 1 a week) is held outside the daily periods, so it is not in the generated timetable; a school that wants it there can add a period to its bell. There are none for senior school, where each learner's pathway decides the subjects. Homework files are in the database unless `ELIMU_FILE_STORAGE=s3` (see File storage); virus scanning needs the clamav service running (about 1.5 GB of memory). The full export holds uploaded files too and can be large.
 
 - **Later additions, gaps:** the M-Pesa bulk file's columns follow a common layout, so check it against your portal's template; admissions has no application fee.
 - **Gap fixes, limits:** B2C and eTIMS were tested in simulate mode only. Each school can save its own B2C keys; otherwise the server's (`ELIMU_MPESA_B2C_*`) are used, and on a shared server every school without its own keys would pay from that one shortcode. Changing `ELIMU_SECRET_KEY` makes saved keys unreadable, so schools must enter them again. M-Pesa pays whole shillings, so cents stay owed and go with *Record salaries paid*. eTIMS tax codes follow KRA's TIS specification v2.0 (A exempt, B 16%, C zero-rated, D non-VAT, E 8%), but the OSCU endpoint and field names come from integrators' write-ups of KRA's API guide: check them in KRA's sandbox before production. Items are not registered with KRA by the app (enter the classification code KRA gives for the school's fees), and the device key is kept in the school's settings. The bus location comes from the phone of whoever checks learners in, only while that screen is open, and is shown for 20 minutes after the last update.
@@ -208,6 +208,33 @@ docker compose stop backend worker backup
 docker compose run --rm --no-deps backup swap          # the old database is kept under another name
 docker compose up -d
 ```
+
+### File storage
+
+Homework files and learner photos are kept in the database by default, so the nightly backup covers them. A big
+school's files soon make the database and every backup heavy. To keep them in a bucket instead, set in `app.env`:
+
+```
+ELIMU_FILE_STORAGE=s3
+ELIMU_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com   # or https://s3.<region>.amazonaws.com, Backblaze, MinIO
+ELIMU_S3_BUCKET=elimubora-files
+ELIMU_S3_REGION=auto                                           # R2: auto; AWS: the bucket's region
+ELIMU_S3_ACCESS_KEY=…
+ELIMU_S3_SECRET_KEY=…
+```
+
+Then:
+
+1. `python -m app.manage test-storage` writes, reads and deletes one object.
+2. New uploads go to the bucket.
+3. `python -m app.manage move-files` (or `--school <id>` for one school) moves what is already stored. Each file is read back and compared before the database copy is emptied.
+
+Some things to know:
+
+- **Keep the bucket private.** Files are only handed out by the API, after its checks. Object keys are random, never the file name.
+- **The nightly database backup no longer includes the files.** Turn on the bucket's versioning, or copy it off-site with rclone, so a deleted file can come back.
+- **Unused objects are cleaned up daily.** The worker deletes objects that no row points to any more and that are over a day old: a deleted homework, a replaced photo, an upload whose save failed.
+- **What was tested:** the request signing (AWS Signature V4, no AWS library) against a real S3 server (SeaweedFS). The homework file tests also pass with files kept there.
 
 ### Restore to any minute
 

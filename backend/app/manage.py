@@ -8,16 +8,19 @@
 Only someone with access to this server can create or remove platform admins: there is no way to do it from
 the website, so control of the platform stays with Avinaya.
     python -m app.manage test-alert                              send a test alert to the webhook and phones
+    python -m app.manage test-storage                            write, read and delete a file in the bucket
+    python -m app.manage move-files [--school ID]                move homework files and photos into the bucket
+    python -m app.manage close-parent --phone 07.. [--undo]      delete a parent's app account when they ask
 """
 import argparse
 import getpass
 import sys
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
 from .config import get_settings, problems
 from .db import SessionLocal
-from .models import PlatformUser, User, UserMfa
+from .models import Guardian, Membership, PlatformUser, PushDevice, PushMessage, User, UserMfa
 from .security import hash_password
 from .services import errors
 from .util import normalize_phone
@@ -166,17 +169,101 @@ def test_sms(phone_raw: str) -> int:
         return 1
 
 
+def test_storage() -> int:
+    from .services import storage
+    if not storage.enabled():
+        print("Files are kept in the database: set ELIMU_FILE_STORAGE=s3 and the ELIMU_S3_* settings first")
+        return 1
+    try:
+        storage.check()
+    except storage.StorageError as exc:
+        print(f"FAILED: {exc}. Check the endpoint, bucket name, region and keys.")
+        return 1
+    print("OK: the bucket can be written, read and cleaned up.")
+    return 0
+
+
+def move_files(school: int | None = None) -> int:
+    """Copy each file still in the database to the bucket, read it back to compare, and only then empty the
+    database copy. One file per transaction, so it can be stopped and started again at any time."""
+    import hashlib
+    from .models import LearnerPhoto, LmsFile
+    from .services import storage
+    if test_storage():
+        return 1
+    moved = 0
+    for model in (LmsFile, LearnerPhoto):
+        with SessionLocal() as db:
+            q = select(model.id).where(model.storage_key.is_(None), model.data.is_not(None))
+            ids = db.scalars((q.where(model.tenant_id == school) if school else q).order_by(model.id)).all()
+        for fid in ids:
+            with SessionLocal() as db:
+                row = db.get(model, fid, with_for_update=True)
+                if row is None or row.storage_key is not None or row.data is None:
+                    continue
+                key = storage.new_key(row.tenant_id)
+                storage.put(key, row.data, row.content_type)
+                if hashlib.sha256(storage.get(key)).digest() != hashlib.sha256(row.data).digest():
+                    storage.delete(key)
+                    print(f"FAILED: {model.__tablename__} {fid} came back different; left in the database")
+                    return 1
+                row.storage_key, row.data = key, None
+                db.commit()
+                moved += 1
+                if moved % 100 == 0:
+                    print(f"{moved} moved")
+    print(f"Done: {moved} file(s) moved to the bucket. Run VACUUM FULL lms_files, learner_photos in a quiet hour "
+          "to give the space back to the disk.")
+    return 0
+
+
+def close_parent(phone_raw: str, undo: bool = False) -> int:
+    """A parent asked to delete their app account (the privacy page promises it within 30 days). Their sign-in to
+    every school is switched off, their phones stop getting notifications and every open session ends. The
+    school's records of the child stay: they are the school's, kept by law. Signing in again with a code does not
+    bring the account back; --undo does, if the parent changes their mind."""
+    phone = normalize_phone(phone_raw)
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.phone == phone))
+        rows = db.scalars(select(Membership).where(Membership.user_id == user.id, Membership.role == "parent")
+                          ).all() if user else []
+        if not rows:
+            print(f"{phone_raw} has no parent account")
+            return 1
+        for m in rows:
+            m.is_active = undo
+        if not undo:
+            db.execute(delete(PushDevice).where(PushDevice.user_id == user.id))
+            db.execute(delete(PushMessage).where(PushMessage.user_id == user.id))
+            for g in db.scalars(select(Guardian).where(Guardian.user_id == user.id)):
+                g.user_id = None
+            user.session_version = User.session_version + 1
+        db.commit()
+        if undo:
+            print(f"{phone}: parent account open again at {len(rows)} school(s)")
+        else:
+            print(f"{phone}: parent account closed at {len(rows)} school(s), notifications stopped, signed out "
+                  "everywhere. The schools keep the children's records.")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="python -m app.manage")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     sub.add_parser("test-alert")
+    sub.add_parser("test-storage")
+    mv = sub.add_parser("move-files")
+    mv.add_argument("--school", type=int, help="only this school's files (its id in the partner portal)")
     sub.add_parser("list-admins")
     r = sub.add_parser("remove-admin")
     r.add_argument("--phone", required=True)
     a = sub.add_parser("create-admin")
     a.add_argument("--phone", required=True)
     a.add_argument("--name", required=True)
+    cp = sub.add_parser("close-parent")
+    cp.add_argument("--phone", required=True)
+    cp.add_argument("--undo", action="store_true", help="open the account again")
     m = sub.add_parser("test-mpesa")
     m.add_argument("--phone", help="send a KES 1 payment prompt to this phone")
     t = sub.add_parser("test-sms")
@@ -186,6 +273,10 @@ def main() -> int:
         return test_mpesa(args.phone)
     if args.cmd == "test-sms":
         return test_sms(args.phone)
+    if args.cmd == "test-storage":
+        return test_storage()
+    if args.cmd == "move-files":
+        return move_files(args.school)
     if args.cmd == "check":
         return check()
     if args.cmd == "create-admin":
@@ -194,6 +285,8 @@ def main() -> int:
         return list_admins()
     if args.cmd == "remove-admin":
         return remove_admin(args.phone)
+    if args.cmd == "close-parent":
+        return close_parent(args.phone, args.undo)
     s = get_settings()
     if not s.alert_webhook_url and not s.alert_phones:
         print("Set ELIMU_ALERT_WEBHOOK_URL or ELIMU_ALERT_PHONES first")

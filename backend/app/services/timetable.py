@@ -241,11 +241,13 @@ def solve(p: Problem, budget: float = 20.0, seed: int | None = None) -> dict[int
 
 # ------------------------------------------------------------------ starting points offered to a school
 
-# Lessons a week by learning area, from the ministry's CBE timetabling guidelines (2024). The weekly pastoral
-# programme (PPI) and the indigenous language are not subjects in the default list and are left to the school.
+# Lessons a week by learning area, from the ministry's CBE timetabling guidelines (2024), with the indigenous
+# language (2) in Grades 1-3, so each level fills its bell exactly (lower primary: 6 a day, 30 a week). The pastoral
+# programme (PPI) is one more a week at every level, held outside the daily periods ("6 lessons per day and one PPI
+# per week"), so it is not counted here. Senior school depends on each learner's pathway, so is left to the school.
 USUAL = {
     "pre_primary": {"LIT": 5, "NUM": 5, "CRA": 6, "ENV": 5, "CRE": 3},
-    "lower": {"ENG": 5, "KIS": 4, "MAT": 5, "CRE": 3, "ENV": 4, "CRA": 7},
+    "lower": {"ENG": 5, "KIS": 4, "MAT": 5, "CRE": 3, "ENV": 4, "CRA": 7, "IND": 2},
     "upper": {"ENG": 5, "KIS": 4, "MAT": 5, "CRE": 3, "SCT": 4, "AGN": 4, "SST": 3, "CAS": 6},
     "junior": {"ENG": 5, "KIS": 4, "MAT": 5, "CRE": 4, "SST": 4, "ISC": 5, "PTS": 4, "AGN": 4, "CAS": 5},
 }

@@ -1,4 +1,5 @@
 """How the service itself is doing: the worker's sign of life, backups, configuration and file space."""
+import logging
 from datetime import timedelta
 
 from sqlalchemy import delete, func, select
@@ -6,10 +7,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..config import get_settings, problems
-from ..models import AuthThrottle, BackupRun, ErrorEvent, Job, LmsFile, OtpCode, SystemStatus, Tenant
+from ..models import (AuthThrottle, BackupRun, ErrorEvent, Job, LearnerPhoto, LmsFile, OtpCode, PushMessage,
+                      SystemStatus, Tenant)
 from ..util import now
 from . import billing, errors
 
+log = logging.getLogger(__name__)
 WORKER_LATE = timedelta(minutes=15)  # one big job can keep it busy for minutes
 
 
@@ -111,5 +114,33 @@ def tidy(db: Session) -> None:
     old = now() - timedelta(days=30)
     db.execute(delete(OtpCode).where(OtpCode.created_at < old))
     db.execute(delete(AuthThrottle).where(AuthThrottle.window_start < old))
+    db.execute(delete(PushMessage).where(PushMessage.created_at < old))
     errors.tidy(db)
     db.commit()
+    sweep_storage(db)
+
+
+def sweep_storage(db: Session) -> int:
+    """With files in a bucket: delete objects no row points to any more (homework deleted, a photo replaced, an
+    upload whose transaction failed). Only objects older than a day, so an upload in progress is never touched."""
+    from . import storage
+    if not storage.enabled():
+        return 0
+    try:
+        found = storage.keys("t")
+    except storage.StorageError as exc:
+        log.warning("storage sweep: %s", exc)
+        return 0
+    used = set(db.scalars(select(LmsFile.storage_key).where(LmsFile.storage_key.is_not(None)))) | \
+        set(db.scalars(select(LearnerPhoto.storage_key).where(LearnerPhoto.storage_key.is_not(None))))
+    cutoff, n = now() - timedelta(days=1), 0
+    for key, written in found:
+        if key not in used and written < cutoff:
+            try:
+                storage.delete(key)
+                n += 1
+            except storage.StorageError:
+                pass
+    if n:
+        log.info("storage sweep: %s unused file(s) deleted", n)
+    return n

@@ -43,6 +43,7 @@ SUBJECTS = [  # code, name, levels
     ("CAS", "Creative Arts and Sports", "primary,junior"),
     ("PTS", "Pre-Technical Studies", "junior"),
     ("CRE", "Christian Religious Education", "primary,junior,senior,legacy"),
+    ("IND", "Indigenous Language Activities", "primary"),  # Grades 1-3 (the usual timetable gives it 2 a week)
     ("CSL", "Community Service Learning", "senior"),
     ("PHE", "Physical Education", "senior"),
     ("BIO", "Biology", "senior,legacy"),

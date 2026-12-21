@@ -515,13 +515,28 @@ function Commissions() {
   const { data, reload } = usePapi<Json[]>("/commissions");
   const { run } = useAction();
   const pay = (c: Json) => run(() => papi(`/commissions/${c.id}/paid`, { method: "POST" }), "Commission marked paid").then(reload);
+  const send = (c: Json) => {
+    if (!window.confirm(`Send ${kes(Math.floor(c.amount_cents / 100) * 100)} to ${c.agent} by M-Pesa from Avinaya's account?`)) return;
+    run(() => papi(`/commissions/${c.id}/pay-mpesa`, { method: "POST" }), (r) => r.status === "paid" ? `Paid, M-Pesa receipt ${r.receipt}` : r.status === "sent" ? "Sent. Waiting for Safaricom's answer." : `Not paid: ${r.result}`).then(reload);
+  };
+  const settle = (p: Json, paid: boolean) => {
+    const receipt = paid ? window.prompt("The M-Pesa receipt from Avinaya's statement") : null;
+    if (paid && !receipt) return;
+    run(() => papi(`/agent-payouts/${p.id}/settle`, { body: { outcome: paid ? "paid" : "failed", receipt } }), paid ? "Recorded as paid" : "Recorded as not paid; it can be sent again").then(reload);
+  };
+  const said: Record<string, string> = { sending: "Sending", sent: "Waiting for Safaricom", unknown: "Result unknown", failed: "M-Pesa failed" };
   return (
     <Card pad={false} title="Agent commissions" actions={data && <span className="muted small">Due: <strong>{kes(data.filter((c) => c.status === "due").reduce((s, c) => s + c.amount_cents, 0))}</strong></span>}>
       {!data ? <Loading /> : data.length === 0 ? <Empty>No commissions yet. They are earned when a school an agent brought in pays an invoice in its first year.</Empty> : (
         <table><thead><tr><th>Agent</th><th>School</th><th>Invoice</th><th className="num">Amount</th><th>Status</th><th></th></tr></thead>
           <tbody>{data.map((c) => (
-            <tr key={c.id}><td>{c.agent}</td><td>{c.school}</td><td>{c.invoice}</td><td className="num">{kes(c.amount_cents)}</td><td><Status s={c.status} /> {c.paid_on && <span className="muted small">{date(c.paid_on)}</span>}</td>
-              <td className="num">{c.status === "due" && <button className="btn sm" onClick={() => pay(c)}>Mark paid</button>}</td></tr>
+            <tr key={c.id}><td>{c.agent}</td><td>{c.school}</td><td>{c.invoice}</td><td className="num">{kes(c.amount_cents)}</td><td><Status s={c.status} /> {c.paid_on && <span className="muted small">{date(c.paid_on)}</span>}
+                {c.payout && c.status === "due" && <div className="muted small">{said[c.payout.status] ?? c.payout.status}{c.payout.result && c.payout.status === "failed" ? `: ${c.payout.result}` : ""}</div>}
+                {c.payout?.receipt && <div className="muted small">M-Pesa {c.payout.receipt}</div>}</td>
+              <td className="num">{c.status === "due" && (c.payout?.status === "unknown" ? <span className="row" style={{ justifyContent: "flex-end" }}>
+                <button className="btn sm" onClick={() => settle(c.payout, true)}>It was paid</button><button className="btn sm" onClick={() => settle(c.payout, false)}>It was not</button></span>
+                : !c.payout || c.payout.status === "failed" ? <span className="row" style={{ justifyContent: "flex-end" }}>
+                <button className="btn primary sm" onClick={() => send(c)}>Pay by M-Pesa</button><button className="btn sm" onClick={() => pay(c)}>Paid another way</button></span> : null)}</td></tr>
           ))}</tbody></table>
       )}
     </Card>
