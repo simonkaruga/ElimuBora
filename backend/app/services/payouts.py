@@ -6,6 +6,7 @@ later to /api/mpesa/b2c/result. A timeout is not a failure (the money may have m
 mpesa_env=simulate sends nothing and completes each payout through the same result handler.
 """
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
@@ -14,7 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import PayrollRun, SalaryPayout
+from ..models import PayrollRun, SalaryPayout, SchoolPayoutKeys
+from ..security import unseal
 from ..util import normalize_phone, now
 from . import ledger, mpesa
 
@@ -25,10 +27,34 @@ class PayoutError(ValueError):
     pass
 
 
-def available() -> bool:
+@dataclass
+class Keys:
+    """Who pays: the school's own B2C shortcode, or the server's (ELIMU_MPESA_B2C_*)."""
+    shortcode: str
+    initiator: str
+    credential: str
+    auth: tuple[str, str] | None = None  # the school's Daraja app; None: the server's
+    own: bool = False
+
+
+def keys_for(db: Session | None, tenant_id: int | None) -> Keys | None:
+    """The school's own keys when it has saved them (and they still open with this server's secret key),
+    else the server's, else None."""
+    if db is not None and tenant_id is not None:
+        row = db.get(SchoolPayoutKeys, tenant_id)
+        if row is not None:
+            secret, cred = unseal(row.sealed_consumer_secret), unseal(row.sealed_credential)
+            if secret is None or cred is None:
+                return None  # sealed under another secret key: the school must enter them again
+            return Keys(row.shortcode, row.initiator, cred, (row.consumer_key, secret), own=True)
     s = get_settings()
-    return s.mpesa_env == "simulate" or bool(s.mpesa_b2c_shortcode and s.mpesa_b2c_initiator
-                                             and s.mpesa_b2c_security_credential)
+    if s.mpesa_b2c_shortcode and s.mpesa_b2c_initiator and s.mpesa_b2c_security_credential:
+        return Keys(s.mpesa_b2c_shortcode, s.mpesa_b2c_initiator, s.mpesa_b2c_security_credential)
+    return None
+
+
+def available(db: Session | None = None, tenant_id: int | None = None) -> bool:
+    return get_settings().mpesa_env == "simulate" or keys_for(db, tenant_id) is not None
 
 
 def payout_out(p: SalaryPayout) -> dict:
@@ -37,16 +63,18 @@ def payout_out(p: SalaryPayout) -> dict:
             "done_at": p.done_at}
 
 
-def _request(p: SalaryPayout, remarks: str) -> tuple[str | None, str]:
+def _request(p: SalaryPayout, remarks: str, keys: Keys | None) -> tuple[str | None, str]:
     """Ask Safaricom to send the money. Returns (ConversationID, OriginatorConversationID)."""
     s = get_settings()
     if s.mpesa_env == "simulate":
         return f"AG_SIM_{uuid.uuid4().hex[:12]}", p.originator_id
+    if keys is None:
+        raise PayoutError("M-Pesa salary payments are not set up")
     r = httpx.post(f"{mpesa._base()}/mpesa/b2c/v3/paymentrequest", timeout=20,
-                   headers={"Authorization": f"Bearer {mpesa._token()}"},
-                   json={"OriginatorConversationID": p.originator_id, "InitiatorName": s.mpesa_b2c_initiator,
-                         "SecurityCredential": s.mpesa_b2c_security_credential, "CommandID": "SalaryPayment",
-                         "Amount": p.amount_cents // 100, "PartyA": s.mpesa_b2c_shortcode, "PartyB": p.phone,
+                   headers={"Authorization": f"Bearer {mpesa._token(keys.auth)}"},
+                   json={"OriginatorConversationID": p.originator_id, "InitiatorName": keys.initiator,
+                         "SecurityCredential": keys.credential, "CommandID": "SalaryPayment",
+                         "Amount": p.amount_cents // 100, "PartyA": keys.shortcode, "PartyB": p.phone,
                          "Remarks": remarks[:100], "QueueTimeOutURL": mpesa.callback_url("b2c/timeout"),
                          "ResultURL": mpesa.callback_url("b2c/result"), "Occasion": remarks[:100]})
     try:
@@ -61,8 +89,9 @@ def _request(p: SalaryPayout, remarks: str) -> tuple[str | None, str]:
 def send_run(db: Session, run: PayrollRun, user_id: int) -> dict:
     """Send every M-Pesa salary of an approved payroll that is not sent yet. Commits as it goes, one payout at a
     time, so a crash part way never leaves a payout that was sent but not written down."""
-    if not available():
-        raise PayoutError("M-Pesa salary payments are not set up on this server. Use the bulk payment file.")
+    if not available(db, run.tenant_id):
+        raise PayoutError("M-Pesa salary payments are not set up. Add the school's payout keys under Settings, "
+                          "or use the bulk payment file.")
     if run.status != "approved":
         raise PayoutError("Approve the payroll first" if run.status == "draft" else "This payroll is already paid")
     return _send_all(db, run, user_id)
@@ -79,6 +108,7 @@ def _claim(db: Session, run_id: int, payslip_id: int) -> bool:
 def _send_all(db: Session, run: PayrollRun, user_id: int) -> dict:
     sent, skipped, failed = 0, [], []
     remarks = f"Salary {run.period:%b %Y}"
+    keys = keys_for(db, run.tenant_id)
     for slip in sorted(run.payslips, key=lambda s: s.staff.full_name):
         staff = slip.staff
         if staff.pay_method != "mpesa":
@@ -100,7 +130,7 @@ def _send_all(db: Session, run: PayrollRun, user_id: int) -> dict:
             db.rollback()
             continue
         try:
-            p.conversation_id, p.originator_id = _request(p, remarks)
+            p.conversation_id, p.originator_id = _request(p, remarks, keys)
             p.status = "sent"
         except PayoutError as exc:
             p.status, p.result_desc, p.done_at = "failed", str(exc)[:300], now()

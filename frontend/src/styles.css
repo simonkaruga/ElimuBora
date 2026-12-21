@@ -557,3 +557,6 @@ img.id-photo { border: 1px solid #ccc; object-fit: cover; }
 .linkish { background: none; border: 0; padding: 0; color: var(--brand-800); cursor: pointer; font: inherit; text-align: left; }
 .linkish:hover { text-decoration: underline; }
 .linkish:focus-visible { outline: 2px solid var(--brand-700); outline-offset: 2px; border-radius: 3px; }
+.qr { display: block; border: 1px solid var(--line, #ddd); border-radius: 8px; max-width: 100%; height: auto; }
+.support-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 8px 16px; background: #1f3a5f; color: #fff; font-size: 14px; }
+.support-banner .btn { background: #fff; color: #1f3a5f; border-color: #fff; }

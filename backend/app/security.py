@@ -23,7 +23,7 @@ def verify_password(password: str, hashed: str | None) -> bool:
 
 
 def make_token(user, membership_id: int | None, lifetime: timedelta, scope: str | None = None,
-               amr: str | None = None) -> str:
+               amr: str | None = None, sid: int | None = None) -> str:
     """The token carries the user's session_version (sv): raising that number signs out every device.
     amr says how the person proved who they are: pwd, mfa (password + authenticator), otp (SMS code), pin
     (learner). deps.allowed_roles() decides which roles each may open."""
@@ -33,6 +33,8 @@ def make_token(user, membership_id: int | None, lifetime: timedelta, scope: str 
         payload["scope"] = scope
     if amr:
         payload["amr"] = amr
+    if sid is not None:  # a support session (scope "support"): which one
+        payload["sid"] = sid
     return jwt.encode(payload, get_settings().secret_key, algorithm="HS256")
 
 
@@ -101,3 +103,42 @@ def new_recovery_codes(n: int = 10) -> list[str]:
 
 def hash_recovery(user_id: int, code: str) -> str:
     return hash_otp(f"recovery:{user_id}", code.strip().lower().replace(" ", ""))
+
+
+# ---------------------------------------------------------------- sealing small secrets kept in the database
+# Encrypt-then-MAC with HMAC-SHA256 as both the keystream (counter mode) and the tag, keys derived from
+# ELIMU_SECRET_KEY. Changing the secret key makes sealed values unreadable: they must be entered again.
+def _seal_keys() -> tuple[bytes, bytes]:
+    root = get_settings().secret_key.encode()
+    return (hmac.new(root, b"elimubora/seal/enc", hashlib.sha256).digest(),
+            hmac.new(root, b"elimubora/seal/mac", hashlib.sha256).digest())
+
+
+def _stream(key: bytes, nonce: bytes, n: int) -> bytes:
+    out = b""
+    for i in range((n + 31) // 32):
+        out += hmac.new(key, nonce + struct.pack(">I", i), hashlib.sha256).digest()
+    return out[:n]
+
+
+def seal(plain: str) -> str:
+    enc, mac = _seal_keys()
+    data, nonce = plain.encode(), secrets.token_bytes(16)
+    body = nonce + bytes(a ^ b for a, b in zip(data, _stream(enc, nonce, len(data))))
+    return "v1." + base64.urlsafe_b64encode(body + hmac.new(mac, body, hashlib.sha256).digest()).decode()
+
+
+def unseal(sealed: str) -> str | None:
+    """The original text, or None when it was sealed with another secret key or changed since."""
+    try:
+        if not sealed.startswith("v1."):
+            return None
+        raw = base64.urlsafe_b64decode(sealed[3:])
+        body, tag = raw[:-32], raw[-32:]
+        enc, mac = _seal_keys()
+        if len(body) < 16 or not hmac.compare_digest(tag, hmac.new(mac, body, hashlib.sha256).digest()):
+            return None
+        nonce, data = body[:16], body[16:]
+        return bytes(a ^ b for a, b in zip(data, _stream(enc, nonce, len(data)))).decode()
+    except Exception:
+        return None

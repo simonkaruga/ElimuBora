@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..models import LearnerPhoto, LmsFile, Tenant
-from . import billing
+from . import antivirus, billing
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_FILES = 5
@@ -41,6 +41,7 @@ def read_upload(up: UploadFile) -> dict:
     ctype, magic = TYPES[ext]
     if not data.startswith(magic) or (ext == "webp" and data[8:12] != b"WEBP") or (ext == "txt" and b"\x00" in data):
         raise HTTPException(422, f"{name} is not really a {ext.upper()} file")
+    antivirus.check(name, data)
     stem = name[: -len(ext) - 1][:190]
     return {"filename": f"{stem}.{ext}", "content_type": ctype, "size": len(data), "data": data}
 
@@ -66,6 +67,7 @@ def read_photo(up: UploadFile) -> tuple[str, bytes]:
         raise HTTPException(413, "The photo is too large (2 MB at most)")
     for ctype, magic in PHOTO_TYPES.items():
         if data.startswith(magic) and (ctype != "image/webp" or data[8:12] == b"WEBP"):
+            antivirus.check("The photo", data)
             return ctype, data
     raise HTTPException(422, "Use a JPG, PNG or WebP photo")
 

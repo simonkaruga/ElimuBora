@@ -234,6 +234,7 @@ function Shell() {
             {money && <Link to="/setup?tab=subscription">Plan & billing</Link>}
           </div>
         )}
+        {me.support && <SupportBanner until={me.support.ends_at} reason={me.support.reason} />}
         <main className="content">
           {locked ? (
             <Routes>
@@ -284,6 +285,18 @@ function Shell() {
           )}
         </main>
       </div>
+    </div>
+  );
+}
+
+/** Shown on every page of an Avinaya support view, so nobody mistakes it for the school's own session. */
+function SupportBanner({ until, reason }: { until: string; reason: string }) {
+  const { signOut } = useAuth();
+  const t = new Date(until).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="support-banner" role="status">
+      <span><strong>Avinaya support view</strong>: read-only until {t}. {reason}</span>
+      <button className="btn sm" onClick={signOut}>End support view</button>
     </div>
   );
 }

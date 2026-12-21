@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..deps import STAFF, Ctx, _payload, _user, bearer, mfa_enabled, require
+from ..deps import STAFF, Ctx, _payload, _user, bearer, mfa_enabled, require, support_allowed
 from ..models import (AgentCommission, AgentLead, AgentSchool, AuditLog, Learner, Membership, PlatformInvoice, PlatformPayment, PlatformStkRequest,
-                      ErrorEvent, PlatformUser, Tenant, User, UserMfa)
+                      ErrorEvent, PlatformUser, SupportSession, Tenant, User, UserMfa)
 from ..security import (hash_password, hash_recovery, make_token, new_recovery_codes, new_totp_secret, otpauth_uri,
                         totp_match, verify_password)
 from ..services import billing, mpesa, system, throttle
@@ -336,8 +336,103 @@ def school_detail(tenant_id: int, who=Depends(platform_user("admin"))):
             "phone": t.phone, "email": t.email, "paybill": t.mpesa_shortcode, "created_at": t.created_at,
             "status": (t.settings or {}).get("platform_status", "active"), "billing": st,
             "learners": int(db.scalar(select(func.count()).where(Learner.tenant_id == t.id, Learner.status == "active")) or 0),
-            "staff": staff,
+            "staff": staff, "support_allowed": support_allowed(t),
+            "credit_cents": _credit(db, t.id),
+            "support": [_support_out(ss, name) for ss, name in db.execute(
+                select(SupportSession, User.full_name).join(User, User.id == SupportSession.user_id)
+                .where(SupportSession.tenant_id == t.id).order_by(SupportSession.id.desc()).limit(10)).all()],
             "activity": [{"at": a.at, "action": a.action, "by": name, "data": a.data} for a, name in log]}
+
+
+def _credit(db: Session, tenant_id: int) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(PlatformPayment.unapplied_cents), 0))
+                         .where(PlatformPayment.tenant_id == tenant_id, PlatformPayment.unapplied_cents > 0)) or 0)
+
+
+def _support_out(ss: SupportSession, name: str | None) -> dict:
+    live = ss.ended_at is None and ss.ends_at > now()
+    return {"id": ss.id, "by": name, "reason": ss.reason, "started_at": ss.started_at, "ends_at": ss.ends_at,
+            "ended_at": ss.ended_at, "ended_by": ss.ended_by, "live": live, "pages": ss.pages or []}
+
+
+class SupportIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=300)
+    minutes: int = Field(30, ge=5, le=120)
+
+
+@router.post("/schools/{tenant_id}/support")
+def start_support(tenant_id: int, body: SupportIn, who=Depends(platform_user("admin"))):
+    """Look at the school's screens to help it: read-only, for at most two hours. The school sees who, why,
+    when and which pages under Settings, can end it, and can switch support access off."""
+    db, user, _pu = who
+    t = _school(db, tenant_id)
+    if not support_allowed(t):
+        raise HTTPException(403, "This school has switched off support access. Ask its director to switch it on "
+                                 "under Settings.")
+    for old in db.scalars(select(SupportSession).where(SupportSession.tenant_id == t.id,
+                                                       SupportSession.user_id == user.id,
+                                                       SupportSession.ended_at.is_(None))).all():
+        old.ended_at, old.ended_by = min(now(), old.ends_at), old.ended_by or "avinaya"
+    ss = SupportSession(tenant_id=t.id, user_id=user.id, reason=body.reason.strip(),
+                        ends_at=now() + timedelta(minutes=body.minutes), pages=[])
+    db.add(ss)
+    db.flush()
+    audit(db, t.id, user.id, "platform.support_started", "support_session", ss.id, by=user.full_name,
+          reason=ss.reason, minutes=body.minutes)
+    db.commit()
+    return {"id": ss.id, "ends_at": ss.ends_at, "school": t.name,
+            "token": make_token(user, None, timedelta(minutes=body.minutes), scope="support", amr="support",
+                                sid=ss.id)}
+
+
+@router.post("/support/{session_id}/end")
+def end_support(session_id: int, who=Depends(platform_user("admin"))):
+    db, user, _pu = who
+    ss = db.get(SupportSession, session_id)
+    if ss is None:
+        raise HTTPException(404, "Support session not found")
+    if ss.ended_at is None:
+        ss.ended_at, ss.ended_by = min(now(), ss.ends_at), "avinaya"
+        audit(db, ss.tenant_id, user.id, "platform.support_ended", "support_session", ss.id, by=user.full_name,
+              pages=len(ss.pages or []))
+        db.commit()
+    return {"ok": True}
+
+
+class RefundIn(BaseModel):
+    amount_cents: int = Field(gt=0)
+    reference: str = Field(min_length=3, max_length=60)  # the M-Pesa or bank reference of the money sent back
+    note: str | None = Field(None, max_length=200)
+
+
+@router.post("/schools/{tenant_id}/refund")
+def refund_credit(tenant_id: int, body: RefundIn, who=Depends(platform_user("admin"))):
+    """Write down money Avinaya sent back to a school out of its credit (sent by M-Pesa or bank first). Takes
+    the credit from the newest payments, so the oldest stay as they were applied."""
+    db, user, _pu = who
+    t = _school(db, tenant_id)
+    if db.scalar(select(PlatformPayment.id).where(PlatformPayment.reference == body.reference.strip())):
+        raise HTTPException(409, "That reference is already recorded")
+    payments = db.scalars(select(PlatformPayment).where(PlatformPayment.tenant_id == t.id,
+                                                        PlatformPayment.unapplied_cents > 0)
+                          .order_by(PlatformPayment.id.desc()).with_for_update()).all()
+    credit = sum(p.unapplied_cents for p in payments)
+    if body.amount_cents > credit:
+        raise HTTPException(409, f"The school has only {kes(credit)} credit")
+    left = body.amount_cents
+    for p in payments:
+        take = min(left, p.unapplied_cents)
+        p.unapplied_cents -= take
+        left -= take
+        if not left:
+            break
+    db.add(PlatformPayment(tenant_id=t.id, amount_cents=-body.amount_cents, unapplied_cents=0, method="refund",
+                           reference=body.reference.strip(), recorded_by=user.id,
+                           payer_name=(body.note or "").strip() or None))
+    audit(db, t.id, user.id, "platform.credit_refunded", "tenant", t.id, by=user.full_name,
+          amount=kes(body.amount_cents), reference=body.reference.strip())
+    db.commit()
+    return {"refunded_cents": body.amount_cents, "credit_cents": credit - body.amount_cents}
 
 
 class SchoolAdminIn(BaseModel):

@@ -1234,6 +1234,8 @@ class AssistantSession(Base):
     lang: Mapped[str] = mapped_column(String(2), default="en")
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # the parent's last WhatsApp message: free text reaches them only within 24 hours of it
+    last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AssistantLog(Base):
@@ -1262,6 +1264,37 @@ class PlatformUser(Base):
     county: Mapped[str | None] = mapped_column(String(80))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SupportSession(Base):
+    """An Avinaya admin looking at a school's screens to help it, read-only and for a limited time. The school
+    sees each one (who, why, when, which pages) under Settings and can end it or switch support access off."""
+
+    __tablename__ = "support_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str] = mapped_column(String(300))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_by: Mapped[str | None] = mapped_column(String(10))  # avinaya | school
+    pages: Mapped[list] = mapped_column(JSON, default=list)  # the pages opened, in order, at most 200
+
+
+class SchoolPayoutKeys(Base):
+    """A school's own M-Pesa B2C credentials, so salaries leave from its own shortcode. Encrypted with a key
+    derived from ELIMU_SECRET_KEY (security.seal); the API only ever says whether they are set."""
+
+    __tablename__ = "school_payout_keys"
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    consumer_key: Mapped[str] = mapped_column(String(120))  # the school's own Daraja app
+    sealed_consumer_secret: Mapped[str] = mapped_column(Text)
+    shortcode: Mapped[str] = mapped_column(String(20))
+    initiator: Mapped[str] = mapped_column(String(80))
+    sealed_credential: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
 
 class AgentSchool(Base):

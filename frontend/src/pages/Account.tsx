@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, Json, session } from "../api";
 import { useAuth } from "../auth";
 import { SignOutOthers } from "../components/SignOutOthers";
+import { QrCode } from "../components/QrCode";
 import { Alert, Badge, Card, Field, Loading, Page, useAction, useApi } from "../components/ui";
 
 /** Password, two-step sign-in and (for directors) the school's sign-in rule. */
@@ -120,7 +121,7 @@ function TwoStep({ sec, reload }: { sec: Json; reload: () => void }) {
       ) : (
         <div className="stack">
           <ol className="steps">
-            <li>Open your authenticator app and add an account. On this phone you can <a href={setup.otpauth_uri}>tap here to add it</a>.</li>
+            <li>Open your authenticator app (Google Authenticator, Microsoft Authenticator or similar), add an account and scan this code:<div style={{ margin: "8px 0" }}><QrCode text={setup.otpauth_uri} label="QR code for your authenticator app" /></div>On this phone you can <a href={setup.otpauth_uri}>tap here to add it</a> instead.</li>
             <li>Or choose "enter a setup key" and type this key (time-based):<div className="secret">{setup.secret.match(/.{1,4}/g).join(" ")}</div></li>
             <li>Enter the 6-digit code the app shows.</li>
           </ol>

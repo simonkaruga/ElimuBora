@@ -153,6 +153,8 @@ def reply(db: Session, phone_raw: str, text: str, channel: str = "whatsapp", sim
     if sess is None:
         sess = AssistantSession(phone=phone, lang="en", state={})
         db.add(sess)
+    if channel == "whatsapp" and not simulate:
+        sess.last_inbound_at = now()  # opens WhatsApp's 24-hour window for free-text messages
     lang = detect_lang(text, sess.lang)
     sess.lang = lang
     say = lambda key, **kw: T[key][lang].format(**kw)  # noqa: E731

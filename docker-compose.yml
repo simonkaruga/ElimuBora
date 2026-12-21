@@ -116,7 +116,15 @@ services:
       - caddy:/data
     depends_on: [frontend]
 
+  clamav:  # virus scanning of uploads: `docker compose --profile antivirus up -d`, then set
+    # ELIMU_CLAMAV_HOST=clamav in app.env. Needs about 1.5 GB of memory; it fetches virus lists itself.
+    <<: *defaults
+    profiles: [antivirus]
+    image: clamav/clamav:stable
+    volumes: [clamdb:/var/lib/clamav]
+
 volumes:
+  clamdb:
   dbdata:
   backups:
   caddy:

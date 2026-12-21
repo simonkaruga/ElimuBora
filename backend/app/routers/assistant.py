@@ -23,7 +23,7 @@ router = APIRouter(tags=["assistant"])
 
 def _answer(db: Session, phone: str, text: str, channel: str) -> dict:
     out = assistant.reply(db, phone, text, channel)
-    messaging.send(db, out["tenant_id"], phone, out["reply"], kind="assistant", channel=channel)
+    messaging.send(db, out["tenant_id"], phone, out["reply"], kind="assistant", channel=channel, reply=True)
     db.commit()
     return out
 

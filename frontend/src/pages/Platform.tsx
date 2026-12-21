@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Json, papi, PLATFORM_KEY } from "../api";
+import { QrCode } from "../components/QrCode";
 import { Alert, Badge, Card, Empty, Field, Loading, Meter, Modal, Stat, Status, Tabs, toast, useAction, useForm } from "../components/ui";
 import { date, dateTime, fileSize, kes } from "../format";
 
@@ -58,7 +59,7 @@ function PortalMfa({ required, onDone }: { required?: boolean; onDone: (me: Json
       ) : (
         <div className="stack">
           <ol className="steps">
-            <li>Open your authenticator app and add an account. On this phone you can <a href={setup.otpauth_uri}>tap here to add it</a>.</li>
+            <li>Open your authenticator app (Google Authenticator, Microsoft Authenticator or similar), add an account and scan this code:<div style={{ margin: "8px 0" }}><QrCode text={setup.otpauth_uri} label="QR code for your authenticator app" /></div>On this phone you can <a href={setup.otpauth_uri}>tap here to add it</a> instead.</li>
             <li>Or choose "enter a setup key" and type this key (time-based):<div className="secret">{setup.secret.match(/.{1,4}/g).join(" ")}</div></li>
             <li>Enter the 6-digit code the app shows.</li>
           </ol>
@@ -304,6 +305,8 @@ function SchoolPanel({ id, onClose }: { id: number; onClose: () => void }) {
                   <button className="btn sm ghost" disabled={busy} onClick={() => toggle(m)}>{m.active ? "Switch off" : "Switch on"}</button></div></td>
               </tr>))}</tbody></table></div>}
         </Card>
+        <SupportCard id={id} data={data} reload={reload} />
+        <RefundCard id={id} credit={data.credit_cents} reload={reload} />
         <Card pad={false} title="Recent activity">
           {!data.activity.length ? <Empty>Nothing yet.</Empty> : <div className="table-wrap"><table><tbody>{data.activity.map((a: Json, i: number) => (
             <tr key={i}><td className="muted small" style={{ whiteSpace: "nowrap" }}>{dateTime(a.at)}</td><td>{say(a.action)}</td><td className="muted">{a.by || "—"}</td></tr>))}</tbody></table></div>}
@@ -313,7 +316,65 @@ function SchoolPanel({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
+/** Look at the school's screens to help it: read-only, in a new tab, logged for the school to see. */
+function SupportCard({ id, data, reload }: { id: number; data: Json; reload: () => void }) {
+  const { busy, run } = useAction();
+  const { f, bind } = useForm({ reason: "", minutes: "30" });
+  const start = () => run(() => papi(`/schools/${id}/support`, { body: { reason: f.reason, minutes: Number(f.minutes) } })).then((r) => {
+    if (!r) return;
+    window.open(`/support#${r.token}`, "_blank", "noopener");
+    reload();
+  });
+  const end = (sid: number) => run(() => papi(`/support/${sid}/end`, { body: {} }), "Ended").then(reload);
+  return (
+    <Card title="Support view" actions={<span className="muted small">read-only · the school sees each visit</span>}>
+      <div className="stack">
+        {!data.support_allowed ? <Alert tone="warn">{data.name} has switched off support access. Its director can switch it on under Settings.</Alert> : (
+          <div className="form grid g4" style={{ alignItems: "end" }}>
+            <div style={{ gridColumn: "span 2" }}><Field label="Why (the school sees this)"><input {...bind("reason")} placeholder="e.g. Bursar cannot find the term 1 receipts" /></Field></div>
+            <Field label="For"><select {...bind("minutes")}><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option></select></Field>
+            <button className="btn primary" disabled={busy || f.reason.trim().length < 5} onClick={start}>Open support view</button>
+          </div>)}
+        {data.support.length > 0 && <div className="table-wrap"><table><thead><tr><th>When</th><th>Who</th><th>Why</th><th>Pages</th><th></th></tr></thead>
+          <tbody>{data.support.map((s: Json) => (
+            <tr key={s.id}><td className="muted small" style={{ whiteSpace: "nowrap" }}>{dateTime(s.started_at)}</td><td>{s.by}</td><td>{s.reason}</td>
+              <td>{s.pages.length}</td>
+              <td className="num">{s.live ? <button className="btn sm ghost" disabled={busy} onClick={() => end(s.id)}>End now</button>
+                : <span className="muted small">{s.ended_by === "school" ? "ended by the school" : "ended"}</span>}</td></tr>))}</tbody></table></div>}
+      </div>
+    </Card>
+  );
+}
+
+/** Write down money sent back to a school out of its credit. The money itself goes by M-Pesa or bank first. */
+function RefundCard({ id, credit, reload }: { id: number; credit: number; reload: () => void }) {
+  const { busy, run } = useAction();
+  const [open, setOpen] = useState(false);
+  const { f, bind, reset } = useForm({ amount: "", reference: "", note: "" });
+  const cents = Math.round(Number(f.amount || 0) * 100);
+  const save = () => run(() => papi(`/schools/${id}/refund`, { body: { amount_cents: cents, reference: f.reference, note: f.note || null } }), "Refund recorded")
+    .then((r) => { if (r) { reset(); setOpen(false); reload(); } });
+  return (
+    <Card title="Credit" actions={credit > 0 && !open && <button className="btn sm" onClick={() => setOpen(true)}>Record a refund</button>}>
+      <div className="stack">
+        <div><strong>{kes(credit)}</strong> <span className="muted">paid ahead, used on the next invoice</span></div>
+        {open && <>
+          <Alert>Send the money back by M-Pesa or bank first, then write it down here with that transaction's reference.</Alert>
+          <div className="form grid g4" style={{ alignItems: "end" }}>
+            <Field label="Amount (KES)"><input {...bind("amount")} inputMode="decimal" /></Field>
+            <Field label="M-Pesa or bank reference"><input {...bind("reference")} /></Field>
+            <Field label="Note (optional)"><input {...bind("note")} /></Field>
+            <div className="row"><button className="btn primary" disabled={busy || cents <= 0 || cents > credit || f.reference.trim().length < 3} onClick={save}>Record refund</button>
+              <button className="btn ghost" onClick={() => { reset(); setOpen(false); }}>Cancel</button></div>
+          </div></>}
+      </div>
+    </Card>
+  );
+}
+
 const SAY: Record<string, string> = {
+  "platform.support_started": "Avinaya opened a support view", "platform.support_ended": "Avinaya ended a support view",
+  "platform.credit_refunded": "Avinaya refunded credit", "platform.payment_recorded": "Avinaya recorded a payment",
   "platform.school_opened": "Avinaya opened the school", "platform.admin_added": "Avinaya added an administrator",
   "platform.password_reset": "Avinaya gave a one-time password", "platform.staff_deactivated": "Avinaya switched an account off",
   "platform.staff_activated": "Avinaya switched an account on", "platform.school_updated": "Avinaya changed the plan or account",

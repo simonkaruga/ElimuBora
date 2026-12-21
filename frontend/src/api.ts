@@ -7,14 +7,26 @@ export const PLATFORM_KEY = "eb_platform_token";
 export const papi = <T = Json>(path: string, opts: { method?: string; body?: Json } = {}) =>
   api<T>(`/platform${path}`, { ...opts, token: localStorage.getItem(PLATFORM_KEY) || "" });
 
+const SUPPORT_KEY = "eb_support_token"; // an Avinaya support view: this tab only, never saved for later
+
 export const session = {
   get token() {
-    return localStorage.getItem(TOKEN_KEY);
+    return sessionStorage.getItem(SUPPORT_KEY) || localStorage.getItem(TOKEN_KEY);
+  },
+  get support() {
+    return !!sessionStorage.getItem(SUPPORT_KEY);
+  },
+  startSupport(token: string) {
+    sessionStorage.setItem(SUPPORT_KEY, token);
   },
   set(token: string) {
     localStorage.setItem(TOKEN_KEY, token);
   },
   clear() {
+    if (sessionStorage.getItem(SUPPORT_KEY)) {
+      sessionStorage.removeItem(SUPPORT_KEY); // leave the person's own school session alone
+      return;
+    }
     localStorage.removeItem(TOKEN_KEY);
     Object.keys(localStorage).filter((k) => k.startsWith("eb_cache:")).forEach((k) => localStorage.removeItem(k));
   },
@@ -50,6 +62,11 @@ export async function api<T = Json>(path: string, opts: { method?: string; body?
   } else if (res.status === 401 && !["/auth/login", "/auth/learner-login", "/platform/login"].includes(path)) {
     // an answer to an older request: this device has a newer session since (password changed, others signed out)
     if (opts.token === undefined && token !== session.token) throw new ApiError(401, "Please try again");
+    if (session.support) { // the support view ended (time, the school, or Avinaya): close it down
+      session.clear();
+      location.href = "/platform";
+      throw new ApiError(401, "The support view has ended");
+    }
     if (token) sessionStorage.setItem("eb_bye", "1"); // the sign-in page says why they are back there
     session.clear();
     if (!location.pathname.startsWith("/login")) location.href = "/login";

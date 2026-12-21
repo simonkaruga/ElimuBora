@@ -483,3 +483,111 @@ def deactivate_staff(membership_id: int, ctx: Ctx = Depends(require(*ADMIN))):
     audit(ctx.db, ctx.tenant_id, ctx.user.id, "staff.deactivated", "membership", m.id)
     ctx.db.commit()
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ Avinaya support access
+def _support_rows(ctx: Ctx) -> list:
+    from ..models import SupportSession
+    from ..util import now
+    rows = ctx.db.execute(select(SupportSession, User.full_name).join(User, User.id == SupportSession.user_id)
+                          .where(SupportSession.tenant_id == ctx.tenant_id)
+                          .order_by(SupportSession.id.desc()).limit(20)).all()
+    return [{"id": ss.id, "by": name, "reason": ss.reason, "started_at": ss.started_at, "ends_at": ss.ends_at,
+             "ended_at": ss.ended_at, "ended_by": ss.ended_by, "live": ss.ended_at is None and ss.ends_at > now(),
+             "pages": ss.pages or []} for ss, name in rows]
+
+
+@router.get("/support")
+def support_log(ctx: Ctx = Depends(require(*ADMIN))):
+    """When Avinaya's team looked at the school's screens, why, and which pages they opened."""
+    from ..deps import support_allowed
+    return {"allowed": support_allowed(ctx.tenant), "sessions": _support_rows(ctx)}
+
+
+class SupportAccessIn(BaseModel):
+    allowed: bool
+
+
+@router.put("/support-access")
+def set_support_access(body: SupportAccessIn, ctx: Ctx = Depends(require("director"))):
+    """The director decides whether Avinaya may open support sessions. Switching it off ends any open one."""
+    from ..models import SupportSession
+    from ..util import now
+    ctx.tenant.settings = {**(ctx.tenant.settings or {}), "support_access": body.allowed}
+    if not body.allowed:
+        for ss in ctx.db.scalars(select(SupportSession).where(SupportSession.tenant_id == ctx.tenant_id,
+                                                              SupportSession.ended_at.is_(None))).all():
+            ss.ended_at, ss.ended_by = min(now(), ss.ends_at), ss.ended_by or "school"
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.support_access", "tenant", ctx.tenant_id, allowed=body.allowed)
+    ctx.db.commit()
+    return {"allowed": body.allowed}
+
+
+@router.post("/support/{session_id}/end")
+def end_support_session(session_id: int, ctx: Ctx = Depends(require(*ADMIN))):
+    from ..models import SupportSession
+    from ..util import now
+    ss = ctx.get(SupportSession, session_id)
+    if ss.ended_at is None:
+        ss.ended_at, ss.ended_by = min(now(), ss.ends_at), "school"
+        audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.support_ended", "support_session", ss.id)
+        ctx.db.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ the school's own M-Pesa payout keys
+class PayoutKeysIn(BaseModel):
+    consumer_key: str = Field(min_length=10, max_length=120)
+    consumer_secret: str = Field(min_length=10, max_length=200)
+    shortcode: str = Field(pattern=r"^\d{5,10}$")
+    initiator: str = Field(min_length=2, max_length=80)
+    security_credential: str = Field(min_length=20, max_length=4000)
+
+
+def _keys_out(row) -> dict:
+    return {"set": row is not None, "shortcode": row.shortcode if row else None,
+            "initiator": row.initiator if row else None, "updated_at": row.updated_at if row else None}
+
+
+def _need_two_step(ctx: Ctx) -> None:
+    if ctx.amr != "mfa" and not get_settings().debug:
+        raise HTTPException(403, "Turn on two-step sign-in under My account, then sign in again, to change "
+                                 "the payout keys")
+
+
+@router.get("/payout-keys")
+def get_payout_keys(ctx: Ctx = Depends(require(*ADMIN))):
+    """Whether salaries go from the school's own B2C shortcode. The secrets are never sent back."""
+    from ..models import SchoolPayoutKeys
+    return _keys_out(ctx.db.get(SchoolPayoutKeys, ctx.tenant_id))
+
+
+@router.put("/payout-keys")
+def set_payout_keys(body: PayoutKeysIn, ctx: Ctx = Depends(require("director"))):
+    """From the school's Daraja app and B2C shortcode on developer.safaricom.co.ke. Kept sealed with the
+    server's secret key. Director only, signed in with two-step sign-in."""
+    from ..models import SchoolPayoutKeys
+    from ..security import seal
+    from ..util import now
+    _need_two_step(ctx)
+    row = ctx.db.get(SchoolPayoutKeys, ctx.tenant_id) or SchoolPayoutKeys(tenant_id=ctx.tenant_id)
+    row.consumer_key, row.sealed_consumer_secret = body.consumer_key.strip(), seal(body.consumer_secret.strip())
+    row.shortcode, row.initiator = body.shortcode, body.initiator.strip()
+    row.sealed_credential, row.updated_at, row.updated_by = seal(body.security_credential.strip()), now(), ctx.user.id
+    ctx.db.add(row)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.payout_keys_set", "tenant", ctx.tenant_id,
+          shortcode=row.shortcode)
+    ctx.db.commit()
+    return _keys_out(row)
+
+
+@router.delete("/payout-keys")
+def remove_payout_keys(ctx: Ctx = Depends(require("director"))):
+    from ..models import SchoolPayoutKeys
+    _need_two_step(ctx)
+    row = ctx.db.get(SchoolPayoutKeys, ctx.tenant_id)
+    if row is not None:
+        ctx.db.delete(row)
+        audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.payout_keys_removed", "tenant", ctx.tenant_id)
+        ctx.db.commit()
+    return _keys_out(None)

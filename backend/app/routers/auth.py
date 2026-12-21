@@ -69,6 +69,16 @@ class SignupIn(BaseModel):
     plan: str = Field("core", pattern="^(free|core|complete)$")
 
 
+def had_trial(db: Session, phone: str, email: str | None, user: User | None) -> bool:
+    """One free trial per person: a school already opened with this phone or email, or headed by this
+    account, has had it. A second school starts on its plan straight away (Avinaya can still give a trial)."""
+    same = [Tenant.phone == phone] + ([func.lower(Tenant.email) == email] if email else [])
+    if user is not None:
+        same.append(Tenant.id.in_(select(Membership.tenant_id).where(Membership.user_id == user.id,
+                                                                     Membership.role == "director")))
+    return db.scalar(select(Tenant.id).where(or_(*same), Tenant.trial_ends_on.is_not(None)).limit(1)) is not None
+
+
 def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False) -> tuple[User, Membership, Tenant]:
     """A new school with its director, calendar, grades, vote heads and rubrics. Flushes; the caller commits.
     agent: a PlatformUser to credit (agent-assisted signup) — else body.agent_code is looked up.
@@ -98,7 +108,7 @@ def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False
     tenant = Tenant(name=body.school_name.strip(), slug=slug, kind=body.kind, county=body.county, phone=phone,
                     email=email, plan=body.plan,
                     trial_ends_on=now().date() + timedelta(days=get_settings().trial_days)
-                    if get_settings().trial_days > 0 else None)
+                    if get_settings().trial_days > 0 and not had_trial(db, phone, email, user) else None)
     db.add(tenant)
     db.flush()
     defaults.seed_school(db, tenant, body.levels)
@@ -179,13 +189,14 @@ def otp_request(body: OtpRequestIn, db: Session = Depends(get_db)):
     known = db.scalar(select(Guardian.id).where(Guardian.phone == phone)) or \
         db.scalar(select(User.id).where(User.phone == phone))
     code = new_otp()
-    channels = ["sms"] + (["whatsapp"] if messaging.whatsapp_enabled() else [])
+    channels = ["sms"] + (["whatsapp"] if messaging.whatsapp_enabled() and messaging.whatsapp_route(db, phone, "otp")
+                          else [])
     db.add(OtpCode(phone=phone, code_hash=hash_otp(phone, code), channels=",".join(channels),
                    expires_at=now() + timedelta(seconds=s.otp_ttl_seconds)))
     if known:  # don't spend SMS on numbers no school has registered
         text = f"Your ElimuBora code is {code}. It expires in {s.otp_ttl_seconds // 60} minutes. Do not share it."
         for ch in channels:
-            messaging.send(db, None, phone, text, kind="otp", channel=ch)
+            messaging.send(db, None, phone, text, kind="otp", channel=ch, code=code)
     db.commit()
     out = {"sent": True, "channels": channels, "expires_in": s.otp_ttl_seconds}
     if s.debug and known:
@@ -237,6 +248,15 @@ def otp_verify(body: OtpVerifyIn, db: Session = Depends(get_db)):
 
 @router.get("/me")
 def me(ctx: Ctx = Depends(get_ctx)):
+    if ctx.support is not None:  # an Avinaya admin helping this school: one stand-in role, nothing else
+        active = {"membership_id": None, "tenant_id": ctx.tenant.id, "school": ctx.tenant.name, "role": ctx.role}
+        return {"user": {"id": ctx.user.id, "full_name": ctx.user.full_name, "phone": ctx.user.phone, "email": None},
+                "active": active, "memberships": [active],
+                "security": {"mfa_enabled": True, "signed_in_with": "support", "mfa_required": False},
+                "school": {"id": ctx.tenant.id, "name": ctx.tenant.name, "kind": ctx.tenant.kind,
+                           "paybill": ctx.tenant.mpesa_shortcode},
+                "billing": ctx.billing,
+                "support": {"id": ctx.support.id, "reason": ctx.support.reason, "ends_at": ctx.support.ends_at}}
     return {"user": {"id": ctx.user.id, "full_name": ctx.user.full_name, "phone": ctx.user.phone,
                      "email": ctx.user.email},
             "active": _membership_out(ctx.membership),

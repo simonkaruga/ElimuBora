@@ -5,9 +5,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .db import get_db, set_tenant
+from .db import SessionLocal, get_db, set_tenant
 from .services import billing
-from .models import Membership, Tenant, User, UserMfa
+from .models import Membership, PlatformUser, SupportSession, Tenant, User, UserMfa
 from .security import decode_token
 
 bearer = HTTPBearer(auto_error=False)
@@ -65,6 +65,7 @@ class Ctx:
     background: bool = False  # running inside the job worker
     job_id: int | None = None  # which job, when in the background
     billing: dict | None = None  # the school's standing with ElimuBora (services.billing.state)
+    support: object | None = None  # the SupportSession, when an Avinaya admin is looking in
 
     @property
     def tenant_id(self) -> int:
@@ -114,9 +115,57 @@ def get_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: S
     return _user(db, payload)
 
 
+# Pages a support session never opens: whole-school downloads, and the support log the school keeps on it.
+SUPPORT_BLOCKED = ("/api/export", "/api/setup/support", "/api/setup/payout-keys")
+
+
+def support_allowed(t: Tenant) -> bool:
+    """Whether the school lets Avinaya open support sessions (on unless it switched it off)."""
+    return (t.settings or {}).get("support_access") is not False
+
+
+def _note_page(sid: int, path: str) -> None:
+    """Add a page to the support session's list, in its own transaction so a read-only request stays one."""
+    with SessionLocal() as s:
+        ss = s.get(SupportSession, sid, with_for_update=True)
+        if ss is not None and len(ss.pages or []) < 200 and (not ss.pages or ss.pages[-1] != path):
+            ss.pages = [*(ss.pages or []), path]
+            s.commit()
+
+
+def _support_ctx(request: Request, db: Session, payload: dict) -> Ctx:
+    """An Avinaya admin helping a school: read-only, until the session ends, and only while the admin's own
+    account is still an active admin. Every page opened is listed for the school to see."""
+    from .util import now
+    user = _user(db, payload)
+    pu = db.scalar(select(PlatformUser).where(PlatformUser.user_id == user.id, PlatformUser.is_active,
+                                              PlatformUser.role == "admin"))
+    ss = db.get(SupportSession, int(payload.get("sid") or 0))
+    if pu is None or ss is None or ss.user_id != user.id or ss.ended_at is not None or ss.ends_at <= now():
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This support session has ended")
+    tenant = db.get(Tenant, ss.tenant_id)
+    if tenant is None or not support_allowed(tenant):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This school has switched off support access")
+    if request.method not in ("GET", "HEAD"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "A support session can look but not change anything")
+    if request.url.path.startswith(SUPPORT_BLOCKED):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not in a support session")
+    _note_page(ss.id, request.url.path)
+    # a stand-in membership that is never saved: no tenant relationship, so nothing cascades into the session
+    membership = Membership(user_id=user.id, tenant_id=tenant.id, role="principal", is_active=True)
+    request.state.school_id = tenant.id
+    set_tenant(db, tenant.id)
+    standing = billing.enforce(db, tenant, "principal", request.method, request.url.path)
+    ctx = Ctx(db=db, user=user, membership=membership, tenant=tenant, amr="support", billing=standing)
+    ctx.support = ss
+    return ctx
+
+
 def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
             db: Session = Depends(get_db)) -> Ctx:
     payload = _payload(creds)
+    if payload.get("scope") == "support":
+        return _support_ctx(request, db, payload)
     user = _user(db, payload)
     mid = payload.get("mid") if not payload.get("scope") else None
     membership = db.execute(

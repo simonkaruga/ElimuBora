@@ -6,17 +6,18 @@ import { Alert, Badge, Card, Empty, Field, Loading, Modal, Page, Tabs, useAction
 import { date } from "../format";
 import { invalidateLookups, useLookups } from "../lookups";
 
-type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription";
+type Tab = "school" | "calendar" | "grades" | "voteheads" | "staff" | "curriculum" | "rubrics" | "subscription" | "access";
 
 export default function Setup() {
   const { me } = useAuth();
   const sub = can(me, "director", "principal", "bursar");
+  const admin = can(me, "director", "principal") && !me?.support;
   const [params, setParams] = useSearchParams(); // links can open a tab: /setup?tab=subscription
   const tab = (params.get("tab") as Tab) || "school";
   const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
-      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : [])} />
+      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"], ["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
       {tab === "school" && <School />}
       {tab === "calendar" && <Calendar />}
       {tab === "grades" && <Grades />}
@@ -25,6 +26,7 @@ export default function Setup() {
       {tab === "curriculum" && <Curriculum />}
       {tab === "rubrics" && <Rubrics />}
       {tab === "subscription" && sub && <Subscription />}
+      {tab === "access" && admin && <><SupportAccess /><PayoutKeys /></>}
     </Page>
   );
 }
@@ -435,6 +437,73 @@ function EtimsCard({ admin }: { admin: boolean }) {
           {!data.on ? <button className="btn primary" disabled={busy || !form.tin} onClick={() => save(true)}>Turn on</button>
             : <><button className="btn primary" disabled={busy || !f} onClick={() => save(true)}>Save</button><button className="btn" disabled={busy} onClick={() => confirm("Stop sending new invoices to KRA? Invoices already waiting are still sent.") && save(false)}>Turn off</button></>}
         </div>}
+      </div>
+    </Card>
+  );
+}
+
+/** When Avinaya's team looked at the school's screens, and whether it may. */
+function SupportAccess() {
+  const { me } = useAuth();
+  const { data, reload } = useApi("/setup/support");
+  const { busy, run } = useAction();
+  if (!data) return <Loading />;
+  const director = can(me, "director");
+  const toggle = () => run(() => api("/setup/support-access", { method: "PUT", body: { allowed: !data.allowed } }),
+    data.allowed ? "Support access switched off" : "Support access switched on").then(reload);
+  const end = (id: number) => run(() => api(`/setup/support/${id}/end`, { body: {} }), "Support view ended").then(reload);
+  return (
+    <Card title="Avinaya support access" actions={director && <button className="btn sm" disabled={busy} onClick={toggle}>{data.allowed ? "Switch off" : "Switch on"}</button>}>
+      <div className="stack">
+        <p className="muted" style={{ margin: 0 }}>
+          {data.allowed ? "When you call for help, Avinaya's team can look at your screens for up to two hours, read-only: they cannot change anything or download your data. Every visit is listed here with the reason and the pages opened."
+            : "Support access is off: Avinaya's team cannot look at your screens. Switch it on when you want help with something on screen."}
+          {!director && " Only the director can switch this."}
+        </p>
+        {!data.sessions.length ? <Empty>Avinaya has not looked at your screens.</Empty> : <div className="table-wrap"><table>
+          <thead><tr><th>When</th><th>Who</th><th>Why</th><th>Pages opened</th><th></th></tr></thead>
+          <tbody>{data.sessions.map((s: Json) => (
+            <tr key={s.id}><td className="muted small" style={{ whiteSpace: "nowrap" }}>{new Date(s.started_at).toLocaleString("en-KE")}</td>
+              <td>{s.by}</td><td>{s.reason}</td>
+              <td className="small">{s.pages.length ? <details><summary>{s.pages.length} page{s.pages.length === 1 ? "" : "s"}</summary>{s.pages.map((p: string, i: number) => <div key={i} className="muted">{p.replace("/api/", "")}</div>)}</details> : "none yet"}</td>
+              <td className="num">{s.live ? <button className="btn sm" disabled={busy} onClick={() => end(s.id)}>End now</button> : <span className="muted small">{s.ended_by === "school" ? "ended by you" : "ended"}</span>}</td></tr>))}</tbody></table></div>}
+      </div>
+    </Card>
+  );
+}
+
+/** The school's own M-Pesa B2C keys, so salaries leave from its own shortcode. The secrets never come back. */
+function PayoutKeys() {
+  const { me } = useAuth();
+  const { data, reload } = useApi("/setup/payout-keys");
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState(false);
+  const [f, setF] = useState({ consumer_key: "", consumer_secret: "", shortcode: "", initiator: "", security_credential: "" });
+  if (!data) return <Loading />;
+  const director = can(me, "director");
+  const bind = (k: keyof typeof f) => ({ value: f[k], onChange: (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value }) });
+  const save = () => run(() => api("/setup/payout-keys", { method: "PUT", body: f }), "Payout keys saved").then((r) => { if (r) { setEdit(false); setF({ consumer_key: "", consumer_secret: "", shortcode: "", initiator: "", security_credential: "" }); reload(); } });
+  const remove = () => confirm("Remove the school's payout keys? Salaries can then only be paid by bank file or the server's keys.") &&
+    run(() => api("/setup/payout-keys", { method: "DELETE" }), "Payout keys removed").then(reload);
+  return (
+    <Card title="M-Pesa salary payouts" actions={director && !edit && <div className="row">
+      <button className="btn sm" onClick={() => setEdit(true)}>{data.set ? "Replace keys" : "Add keys"}</button>
+      {data.set && <button className="btn sm ghost" disabled={busy} onClick={remove}>Remove</button>}</div>}>
+      <div className="stack">
+        {data.set ? <div>Salaries are paid from <strong>shortcode {data.shortcode}</strong> (initiator {data.initiator}), saved {date(data.updated_at)}.</div>
+          : <p className="muted" style={{ margin: 0 }}>Pay salaries to staff phones from the school's own B2C shortcode. Get the keys from your Daraja app on developer.safaricom.co.ke (Go Live gives the production ones).</p>}
+        {!director && <div className="muted small">Only the director can change these.</div>}
+        {edit && <>
+          <Alert>The keys are sealed on the server and never shown again. You need two-step sign-in on to save them.</Alert>
+          <div className="form grid g2">
+            <Field label="Consumer key"><input {...bind("consumer_key")} autoComplete="off" /></Field>
+            <Field label="Consumer secret"><input {...bind("consumer_secret")} type="password" autoComplete="off" /></Field>
+            <Field label="B2C shortcode"><input {...bind("shortcode")} inputMode="numeric" /></Field>
+            <Field label="Initiator name"><input {...bind("initiator")} autoComplete="off" /></Field>
+          </div>
+          <Field label="Security credential (the initiator password encrypted with Safaricom's certificate, from the Daraja portal)"><textarea rows={3} {...bind("security_credential")} /></Field>
+          <div className="row"><button className="btn primary" disabled={busy || Object.values(f).some((v) => !v.trim())} onClick={save}>Save keys</button>
+            <button className="btn ghost" onClick={() => setEdit(false)}>Cancel</button></div></>}
       </div>
     </Card>
   );

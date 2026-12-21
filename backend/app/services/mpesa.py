@@ -23,10 +23,11 @@ def _base() -> str:
     return "https://api.safaricom.co.ke" if get_settings().mpesa_env == "production" else "https://sandbox.safaricom.co.ke"
 
 
-def _token() -> str:
+def _token(auth: tuple[str, str] | None = None) -> str:
+    """An access token for the server's Daraja app, or for another app (a school's own payout keys)."""
     s = get_settings()
     r = httpx.get(f"{_base()}/oauth/v1/generate?grant_type=client_credentials",
-                  auth=(s.mpesa_consumer_key, s.mpesa_consumer_secret), timeout=15)
+                  auth=auth or (s.mpesa_consumer_key, s.mpesa_consumer_secret), timeout=15)
     r.raise_for_status()
     return r.json()["access_token"]
 

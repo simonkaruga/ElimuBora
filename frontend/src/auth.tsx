@@ -14,6 +14,7 @@ export type Me = {
   school: { id: number; name: string; kind: string; paybill: string | null };
   billing?: Billing;
   security?: { mfa_enabled: boolean; signed_in_with: string | null; mfa_required: boolean };
+  support?: { id: number; reason: string; ends_at: string };
 };
 
 type Ctx = { me: Me | null; loading: boolean; refresh: () => Promise<void>; signIn: (res: Json) => Promise<boolean>; signOut: () => void };
@@ -31,7 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const m = await api<Me>("/auth/me");
       setMe(m);
-      localStorage.setItem("eb_me", JSON.stringify(m));
+      if (!session.support) localStorage.setItem("eb_me", JSON.stringify(m));
     } catch (e) {
       const cached = localStorage.getItem("eb_me"); // offline: keep the last known session
       if (cached && !navigator.onLine) setMe(JSON.parse(cached));
@@ -53,6 +54,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return false;
   }, [refresh]);
   const signOut = useCallback(() => {
+    if (session.support) { // leaving a support view: back to the partner portal
+      session.clear();
+      location.href = "/platform";
+      return;
+    }
     session.clear();
     localStorage.removeItem("eb_me");
     setMe(null);

@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     whatsapp_token: str = ""
     whatsapp_phone_number_id: str = ""
     whatsapp_verify_token: str = "dev-whatsapp-verify"  # echoed back when Meta verifies the webhook
+    # Approved message templates (WhatsApp Manager), for messages outside the 24-hour window. The OTP template is
+    # an "authentication" template with a copy-code button; the notice template has one body variable {{1}} that
+    # carries the whole message. Empty: outside the window, WhatsApp is skipped and the SMS still goes.
+    whatsapp_otp_template: str = ""
+    whatsapp_notice_template: str = ""
+    whatsapp_template_lang: str = "en"
     whatsapp_app_secret: str = ""  # when set, inbound webhooks must carry a valid X-Hub-Signature-256
     inbound_sms_token: str = "dev-inbound-sms"  # ?token= on the Africa's Talking callbacks: SMS, delivery reports, USSD
     # Avinaya's platform admins must use two-step sign-in (outside debug): until they turn it on, the partner
@@ -94,6 +100,12 @@ class Settings(BaseSettings):
     mpesa_b2c_initiator: str = ""
     mpesa_b2c_security_credential: str = ""
 
+    # ClamAV virus scanning of uploads (services/antivirus.py). Empty host: uploads are not scanned.
+    clamav_host: str = ""
+    clamav_port: int = 3310
+    clamav_timeout: float = 30.0
+    clamav_required: bool = True  # with a host set: refuse uploads while clamd is down
+
     # KRA eTIMS (OSCU) for signing fee invoices: "simulate" signs locally and sends nothing; "sandbox" and
     # "production" call KRA. Each school turns it on and gives its PIN, branch and device serial under Setup.
     etims_env: str = "simulate"
@@ -122,7 +134,10 @@ def problems(s: Settings, rls: str = "unknown") -> tuple[list[str], list[str]]:
     if s.whatsapp_token and not s.whatsapp_app_secret:
         stop.append("Set ELIMU_WHATSAPP_APP_SECRET: without it, incoming WhatsApp messages are not verified")
     if s.mpesa_env != "simulate" and not s.mpesa_b2c_security_credential:
-        warn.append("Salaries cannot be paid to phones (ELIMU_MPESA_B2C_*): use the bulk payment file instead")
+        warn.append("No server-wide B2C keys (ELIMU_MPESA_B2C_*): only schools that saved their own payout keys "
+                    "can pay salaries to phones")
+    if not s.clamav_host:
+        warn.append("Uploaded files are not scanned for viruses (ELIMU_CLAMAV_HOST): start the clamav service")
     if s.etims_env == "simulate":
         warn.append("KRA eTIMS is simulated (ELIMU_ETIMS_ENV): invoices are signed locally, not by KRA")
     if s.mpesa_env == "simulate":

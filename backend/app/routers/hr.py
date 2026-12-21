@@ -504,7 +504,7 @@ def list_payouts(run_id: int, ctx: Ctx = Depends(require(*FINANCE))):
     rows = ctx.db.scalars(select(SalaryPayout).where(SalaryPayout.run_id == run.id).order_by(SalaryPayout.id)).all()
     names = {p.id: p.staff.full_name for p in run.payslips}
     due = [p for p in run.payslips if p.staff.pay_method == "mpesa"]
-    return {"available": payouts.available(), "simulated": get_settings().mpesa_env == "simulate",
+    return {"available": payouts.available(ctx.db, ctx.tenant_id), "simulated": get_settings().mpesa_env == "simulate",
             "can_send": ctx.role in ADMIN, "mpesa_staff": len(due),
             "mpesa_net_cents": sum(p.net_cents // 100 * 100 for p in due),
             "payouts": [{**payouts.payout_out(p), "name": names.get(p.payslip_id)} for p in rows]}
