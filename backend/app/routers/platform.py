@@ -177,7 +177,24 @@ def overview(who=Depends(platform_user("admin"))):
                               .where(PlatformInvoice.status == "paid", PlatformInvoice.paid_on >= year_ago)) or 0)
     due_comm = int(db.scalar(select(func.coalesce(func.sum(AgentCommission.amount_cents), 0))
                              .where(AgentCommission.status == "due")) or 0)
+    # where schools come from: the first part of each recorded source (agent, facebook, school_site, …)
+    def channel(src: str | None) -> str:
+        if not src:
+            return "direct"
+        head = src.split(":", 1)
+        return head[1].split("/")[0] if head[0] == "utm" and len(head) > 1 else head[0]
+    sources: dict[str, dict] = {}
+    for (src,) in db.execute(select(AgentLead.source).where(AgentLead.kind == "school")):
+        sources.setdefault(channel(src), {"leads": 0, "schools": 0, "paying": 0})["leads"] += 1
+    for t in tenants:
+        row = sources.setdefault(channel((t.settings or {}).get("source")), {"leads": 0, "schools": 0, "paying": 0})
+        row["schools"] += 1
+        row["paying"] += t.id in paid_by
+    new_leads = int(db.scalar(select(func.count()).select_from(AgentLead).where(
+        AgentLead.agent_id.is_(None), AgentLead.status == "prospect", AgentLead.tenant_id.is_(None))) or 0)
     return {"schools": len(tenants), "learners": int(sum(learners.values())), "paying_schools": paying,
+            "new_leads": new_leads,
+            "sources": sorted(({"channel": k, **v} for k, v in sources.items()), key=lambda r: (-r["schools"], -r["leads"])),
             "by_plan": by_plan, "churned": len(churned),
             "churn_pct": round(100 * len(churned) / (paying + len(churned)), 1) if paying + len(churned) else 0.0,
             "unmatched_payments": int(db.scalar(select(func.count()).select_from(PlatformPayment)
@@ -237,7 +254,7 @@ def schools(who=Depends(platform_user("admin"))):
                     "term_value_cents": n * PLANS.get(t.plan, PLANS["core"])["rate_cents"],
                     "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"],
                     "pending_plan": t.pending_plan, "storage_limit_mb": t.storage_limit_mb, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
-                    "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
+                    "source": (t.settings or {}).get("source"), "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
     return out
 
 
@@ -857,11 +874,62 @@ class LeadIn(BaseModel):
     notes: str | None = None
 
 
-def _lead(x: AgentLead) -> dict:
-    return {"id": x.id, "school_name": x.school_name, "contact_name": x.contact_name, "phone": x.phone,
+def _lead(x: AgentLead, agent: str | None = None) -> dict:
+    return {"id": x.id, "kind": x.kind, "school_name": x.school_name, "contact_name": x.contact_name, "phone": x.phone,
             "county": x.county, "learners_estimate": x.learners_estimate, "status": x.status, "notes": x.notes,
-            "tenant_id": x.tenant_id, "updated_at": x.updated_at,
+            "message": x.message, "source": x.source, "agent_id": x.agent_id, "agent": agent,
+            "tenant_id": x.tenant_id, "created_at": x.created_at, "updated_at": x.updated_at,
             "term_value_cents": (x.learners_estimate or 0) * PLANS["core"]["rate_cents"]}
+
+
+# ---- every lead, for Avinaya: the website's demo and agent forms, and what each agent is working on
+
+@router.get("/leads")
+def all_leads(who=Depends(platform_user("admin"))):
+    db, _u, _pu = who
+    names = dict(db.execute(select(PlatformUser.id, User.full_name).join(User, User.id == PlatformUser.user_id)).all())
+    rows = db.scalars(select(AgentLead).order_by(AgentLead.agent_id.is_not(None), AgentLead.updated_at.desc())
+                      .limit(1000)).all()
+    return [_lead(x, names.get(x.agent_id)) for x in rows]
+
+
+class LeadPatch(BaseModel):
+    status: str | None = Field(None, pattern=LEAD_STATUSES)
+    notes: str | None = None
+    agent_id: int | None = None
+    unassign: bool = False
+
+
+@router.patch("/leads/{lead_id}")
+def patch_lead(lead_id: int, body: LeadPatch, who=Depends(platform_user("admin"))):
+    """Change the stage or notes, or hand the lead to an agent (who is told by SMS)."""
+    from ..services import messaging
+    db, _u, _pu = who
+    x = db.get(AgentLead, lead_id)
+    if x is None:
+        raise HTTPException(404, "Lead not found")
+    if body.status:
+        x.status = body.status
+    if body.notes is not None:
+        x.notes = body.notes
+    if body.unassign:
+        x.agent_id = None
+    elif body.agent_id is not None and body.agent_id != x.agent_id:
+        if x.kind != "school":
+            raise HTTPException(422, "Only a school can be handed to an agent")
+        agent = db.get(PlatformUser, body.agent_id)
+        if agent is None or agent.role != "agent" or not agent.is_active:
+            raise HTTPException(422, "Choose an active agent")
+        x.agent_id = agent.id
+        phone = db.scalar(select(User.phone).where(User.id == agent.user_id))
+        size = f", {x.learners_estimate} learners" if x.learners_estimate else ""
+        messaging.send(db, None, phone, f"ElimuBora: a new school for you: {x.school_name}{size}"
+                       f"{', ' + x.county if x.county else ''}. Call {x.contact_name or 'them'} on {x.phone}. "
+                       "It is in your leads in the partner portal.", kind="alert")
+    x.updated_at = now()
+    db.commit()
+    names = dict(db.execute(select(PlatformUser.id, User.full_name).join(User, User.id == PlatformUser.user_id)).all())
+    return _lead(x, names.get(x.agent_id))
 
 
 @router.get("/agent/leads")

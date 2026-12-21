@@ -88,7 +88,7 @@ export default function SchoolSite() {
 
       <footer className="site-foot site-wrap">
         <span>© {new Date().getFullYear()} {s.name}</span>
-        <span>Website by <Link to="/">ElimuBora</Link></span>
+        <span>Free school website by <a href={`/?utm_source=school_site&utm_campaign=${encodeURIComponent(s.slug)}`}>ElimuBora</a></span>
       </footer>
     </div>
   );

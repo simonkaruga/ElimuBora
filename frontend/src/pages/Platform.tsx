@@ -116,14 +116,15 @@ function usePapi<T = Json>(path: string) {
 
 // ------------------------------------------------------------------ admin
 
-type ATab = "overview" | "schools" | "invoices" | "payments" | "agents" | "commissions" | "activity" | "team" | "system";
+type ATab = "overview" | "leads" | "schools" | "invoices" | "payments" | "agents" | "commissions" | "activity" | "team" | "system";
 
 function Admin() {
   const [tab, setTab] = useState<ATab>("overview");
   return (
     <div className="stack">
-      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"], ["activity", "Activity"], ["team", "Team"], ["system", "System"]]} />
-      {tab === "overview" && <Overview />}
+      <Tabs value={tab} onChange={setTab} tabs={[["overview", "Overview"], ["leads", "Leads"], ["schools", "Schools"], ["invoices", "Invoices"], ["payments", "Payments"], ["agents", "Agents"], ["commissions", "Commissions"], ["activity", "Activity"], ["team", "Team"], ["system", "System"]]} />
+      {tab === "overview" && <Overview openLeads={() => setTab("leads")} />}
+      {tab === "leads" && <Inbox />}
       {tab === "schools" && <Schools />}
       {tab === "invoices" && <Invoices />}
       {tab === "payments" && <Payments />}
@@ -136,7 +137,7 @@ function Admin() {
   );
 }
 
-function Overview() {
+function Overview({ openLeads }: { openLeads: () => void }) {
   const { data } = usePapi("/overview");
   if (!data) return <Loading />;
   const g = data.gate;
@@ -152,8 +153,75 @@ function Overview() {
         <Stat k="Agent commission due" v={kes(data.commissions_due_cents)} />
         <Stat k="Active agents" v={data.agents} />
       </div>
+      {data.new_leads > 0 && <Alert tone="info">{data.new_leads} new {data.new_leads === 1 ? "school is" : "schools are"} waiting for a call. <button className="linkish" onClick={openLeads}>Open Leads</button></Alert>}
       {data.unmatched_payments > 0 && <Alert tone="warn">{data.unmatched_payments} payment(s) to ElimuBora's paybill match no school. Open Payments to assign them.</Alert>}
+      <Card pad={false} title="Where schools come from">
+        {data.sources.length === 0 ? <Empty>Nothing yet. Leads and sign-ups show here by the link that brought them.</Empty> : (
+          <table><thead><tr><th>Channel</th><th className="num">Leads</th><th className="num">Schools</th><th className="num">Paying</th></tr></thead>
+            <tbody>{data.sources.map((r: Json) => <tr key={r.channel}><td>{CHANNEL[r.channel] || r.channel}</td><td className="num">{r.leads}</td><td className="num">{r.schools}</td><td className="num">{r.paying}</td></tr>)}</tbody></table>)}
+      </Card>
     </div>
+  );
+}
+
+/** How the first part of a source reads to a person. Campaign links (utm) show by their source word. */
+const CHANNEL: Record<string, string> = { direct: "Came straight to the site", agent: "An agent's link", school_site: "A school's free website", ref: "A link on another site" };
+const SOURCE = (s: string | null) => !s ? "—" : s.startsWith("agent:") ? `Agent ${s.slice(6).toUpperCase()}` : s.startsWith("utm:") ? s.slice(4) : s.startsWith("ref:") ? s.slice(4) : s;
+
+/** Every lead: the website's demo and agent forms first (no one has them yet), then each agent's. */
+function Inbox() {
+  const { data, reload } = usePapi<Json[]>("/leads");
+  const agents = usePapi<Json[]>("/agents");
+  const { busy, run } = useAction();
+  const [show, setShow] = useState<"new" | "open" | "agents" | "closed">("new");
+  const [edit, setEdit] = useState<Json | null>(null);
+  const open = (l: Json) => !["signed", "lost"].includes(l.status);
+  const groups = {
+    new: (data || []).filter((l) => l.kind === "school" && !l.agent_id && l.status === "prospect"),
+    open: (data || []).filter((l) => l.kind === "school" && open(l)),
+    agents: (data || []).filter((l) => l.kind === "agent" && open(l)),
+    closed: (data || []).filter((l) => !open(l)),
+  };
+  const rows = groups[show];
+  const patch = (body: Json) => run(() => papi(`/leads/${edit!.id}`, { method: "PATCH", body }), body.agent_id ? "Handed over: the agent was sent an SMS" : "Saved")
+    .then((r) => { if (r) { setEdit(r); reload(); } });
+  const active = (agents.data || []).filter((a) => a.is_active);
+  return (
+    <Card pad={false} title="Leads" actions={<div className="seg">{([["new", "New"], ["open", "All open"], ["agents", "Want to sell"], ["closed", "Closed"]] as const).map(([k, l]) =>
+      <button key={k} className={show === k ? "on" : ""} onClick={() => setShow(k)}>{l} {data ? `(${groups[k].length})` : ""}</button>)}</div>}>
+      {!data ? <Loading /> : rows.length === 0 ? <Empty>{show === "new" ? "No new schools waiting. Demo requests from the website land here." : "Nothing here."}</Empty> : (
+        <div className="table-wrap"><table>
+          <thead><tr><th>{show === "agents" ? "Person" : "School"}</th><th>Contact</th><th className="num">Learners</th><th>Came from</th><th>With</th><th>Stage</th><th>Asked</th></tr></thead>
+          <tbody>{rows.map((l) => (
+            <tr key={l.id} className="click" onClick={() => setEdit(l)}>
+              <td><strong>{l.school_name}</strong><div className="muted small">{l.county || "—"}</div></td>
+              <td>{l.contact_name}<div className="muted small">{l.phone}</div></td>
+              <td className="num">{l.learners_estimate ?? "—"}</td>
+              <td className="small">{SOURCE(l.source)}</td>
+              <td>{l.agent || <span className="muted">Avinaya</span>}</td>
+              <td><Badge tone={LEAD_TONE[l.status]}>{l.status}</Badge></td>
+              <td>{date(l.created_at)}</td>
+            </tr>))}</tbody></table></div>
+      )}
+      {edit && <Modal title={edit.school_name} onClose={() => setEdit(null)}>
+        <div className="form">
+          <p className="small" style={{ margin: 0 }}>{edit.contact_name} · <a href={`tel:+${edit.phone}`}>{edit.phone}</a> · <a href={`https://wa.me/${edit.phone}`} target="_blank" rel="noopener noreferrer">WhatsApp</a>
+            {edit.learners_estimate ? ` · about ${edit.learners_estimate} learners, ${kes(edit.term_value_cents)} a term on Core` : ""}</p>
+          {edit.message && <Alert tone="info">“{edit.message}”</Alert>}
+          <p className="muted small" style={{ margin: 0 }}>Came from: {SOURCE(edit.source)} · asked {dateTime(edit.created_at)}</p>
+          <Field label="Stage"><div className="seg">{["prospect", "demo", "pilot", "signed", "lost"].map((st) =>
+            <button key={st} disabled={busy} className={edit.status === st ? "on" : ""} onClick={() => patch({ status: st })}>{st}</button>)}</div></Field>
+          {edit.kind === "school" && <Field label="Who calls them" hint="The agent gets an SMS with the school's name and number">
+            <select value={edit.agent_id ?? ""} disabled={busy} onChange={(e) => patch(e.target.value ? { agent_id: Number(e.target.value) } : { unassign: true })}>
+              <option value="">Avinaya</option>
+              {active.map((a) => <option key={a.id} value={a.id}>{a.full_name} ({a.agent_code}{a.county ? `, ${a.county}` : ""})</option>)}
+            </select></Field>}
+          {edit.kind === "agent" && <p className="small" style={{ margin: 0 }}>To take them on, add them under <strong>Agents</strong>; they get their own code and link.</p>}
+          <Field label="Notes"><textarea defaultValue={edit.notes || ""} onBlur={(e) => e.target.value !== (edit.notes || "") && patch({ notes: e.target.value })} /></Field>
+          {edit.tenant_id && <Alert tone="ok">Signed up: the school is under Schools.</Alert>}
+        </div>
+      </Modal>}
+    </Card>
   );
 }
 
@@ -188,7 +256,7 @@ function Schools() {
         <tbody>{shown.map((s) => (
           <tr key={s.id}>
             <td><button className="linkish" onClick={() => setOpen(s.id)}><strong>{s.name}</strong></button><div className="muted small">{s.county || "—"} · since {date(s.signed_on)}</div></td>
-            <td>{s.agent || <span className="muted">self-serve</span>}</td>
+            <td>{s.agent || <span className="muted">self-serve</span>}{s.source && !s.source.startsWith("agent:") && <div className="muted small">{SOURCE(s.source)}</div>}</td>
             <td className="num">{s.learners}</td><td className="num">{kes(s.term_value_cents)}</td>
             <td className="num">{s.unpaid_cents ? <span className="owe">{kes(s.unpaid_cents)}</span> : "—"}</td>
             <td><select value={s.plan} onChange={(e) => patch(s.id, { plan: e.target.value })} style={{ minWidth: 118 }}><option value="free">Free</option><option value="core">Core</option><option value="complete">Complete</option></select>{s.pending_plan && <div className="muted small">{s.pending_plan} next term</div>}</td>
@@ -630,6 +698,7 @@ function Agent({ me }: { me: Json }) {
         <Stat k="Paid to you" v={comm.data ? kes(comm.data.paid_cents) : "—"} />
       </div>
       <Alert tone="info">Schools that sign up with your code <strong>{me.agent_code}</strong> are yours. You earn {me.commission_pct}% of what each pays ElimuBora in its first 12 months.</Alert>
+      <ShareLink code={me.agent_code} />
       <Tabs value={tab} onChange={setTab} tabs={[["leads", "Leads"], ["schools", "My schools"], ["commissions", "Commission"], ["signup", "Sign up a school"]]} />
       {tab === "leads" && <Leads />}
       {tab === "schools" && (
@@ -647,6 +716,28 @@ function Agent({ me }: { me: Json }) {
       )}
       {tab === "signup" && <AgentSignup onDone={() => { schools.reload(); setTab("schools"); }} />}
     </div>
+  );
+}
+
+/** The agent's own link: a school that opens it and then asks for a demo or signs up is credited to the agent. */
+function ShareLink({ code }: { code: string }) {
+  const link = `${location.origin}/?agent=${encodeURIComponent(code)}`;
+  const msg = `Hello. I would like to show you ElimuBora: M-Pesa fees matched to each learner, report cards and a parent app, made for Kenyan schools. Try it free for 30 days or ask me for a demo: ${link}`;
+  const copy = () => navigator.clipboard.writeText(link).then(() => toast("Link copied"), () => toast("Copy the link by hand", true));
+  return (
+    <Card title="Your link">
+      <div className="row" style={{ alignItems: "flex-start", gap: 20, flexWrap: "wrap" }}>
+        <QrCode text={link} label={`QR code for ${link}`} size={132} />
+        <div className="stack" style={{ flex: 1, minWidth: 240 }}>
+          <p style={{ margin: 0 }}>Send this to school heads and directors, or let them scan the code from your phone. Whoever asks for a demo or signs up through it comes to you.</p>
+          <code className="small" style={{ wordBreak: "break-all" }}>{link}</code>
+          <div className="row">
+            <button className="btn" onClick={copy}>Copy link</button>
+            <a className="btn primary" href={`https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+          </div>
+        </div>
+      </div>
+    </Card>
   );
 }
 

@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -69,6 +69,7 @@ class SignupIn(BaseModel):
     password: str = Field(min_length=8)
     agent_code: str | None = Field(None, max_length=20)  # the ElimuBora agent who brought the school, if any
     plan: str = Field("core", pattern="^(free|core|complete)$")
+    source: str | None = Field(None, max_length=120)  # where the website first saw this visitor come from
 
 
 def had_trial(db: Session, phone: str, email: str | None, user: User | None) -> bool:
@@ -107,6 +108,17 @@ def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False
     while db.scalar(select(Tenant.id).where(Tenant.slug == slug)):
         n += 1
         slug = f"{slug_base}-{n}"
+    # A school that asked for a demo first: its lead is closed as signed, and the agent it was handed to is credited.
+    lead = db.scalar(select(AgentLead).where(AgentLead.kind == "school", AgentLead.tenant_id.is_(None),
+                                             or_(AgentLead.agent_id == agent.id, AgentLead.agent_id.is_(None)) if agent is not None else true(),
+                                             or_(AgentLead.phone == phone,
+                                                 func.lower(AgentLead.school_name) == body.school_name.strip().lower()))
+                     .order_by(AgentLead.agent_id.is_(None), AgentLead.id.desc()).limit(1))
+    if agent is None and lead is not None and lead.agent_id is not None:
+        agent = db.scalar(select(PlatformUser).where(PlatformUser.id == lead.agent_id, PlatformUser.is_active))
+    from .marketing import clean_source
+    source = clean_source(body.source) or (lead.source if lead else None) \
+        or (f"agent:{agent.agent_code.lower()}" if agent is not None and agent.agent_code else None)
     tenant = Tenant(name=body.school_name.strip(), slug=slug, kind=body.kind, county=body.county, phone=phone,
                     email=email, plan=body.plan,
                     trial_ends_on=now().date() + timedelta(days=get_settings().trial_days)
@@ -114,6 +126,8 @@ def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False
     db.add(tenant)
     db.flush()
     defaults.seed_school(db, tenant, body.levels)
+    if source:
+        tenant.settings = {**(tenant.settings or {}), "source": source}
     if user is None:
         user = User(full_name=body.full_name, phone=phone, email=email, password_hash=hash_password(body.password),
                     password_tenant_id=tenant.id)
@@ -128,12 +142,9 @@ def create_school(db: Session, body: SignupIn, agent=None, trusted: bool = False
           agent=agent.agent_code if agent else None)
     if agent is not None:
         db.add(AgentSchool(agent_id=agent.id, tenant_id=tenant.id, signed_on=now().date()))
-        lead = db.scalar(select(AgentLead).where(AgentLead.agent_id == agent.id, AgentLead.tenant_id.is_(None),
-                                                 or_(AgentLead.phone == phone,
-                                                     func.lower(AgentLead.school_name) == tenant.name.lower())))
-        if lead:
-            lead.status, lead.tenant_id, lead.updated_at = "signed", tenant.id, now()
-        db.flush()
+    if lead is not None:
+        lead.status, lead.tenant_id, lead.updated_at = "signed", tenant.id, now()
+    db.flush()
     return user, m, tenant
 
 
