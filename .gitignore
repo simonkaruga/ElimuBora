@@ -1,0 +1,19 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/.env
+
+# Node
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Local tooling
+.playwright-mcp/
+.env
+
+# Server settings and secrets (deploy/setup.sh writes them)
+app.env
+rclone.env

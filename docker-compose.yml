@@ -1,0 +1,130 @@
+# First time: ./deploy/setup.sh   (writes .env and app.env with random secrets)
+# Then:       docker compose up -d --build
+name: elimubora
+
+x-defaults: &defaults
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+  security_opt: ["no-new-privileges:true"]
+
+x-app: &app
+  <<: *defaults
+  image: elimubora-backend
+  # app.env holds the settings. The database owner's password is not in it: only "migrate" and "backup" get that.
+  env_file: [app.env]
+
+services:
+  db:
+    <<: *defaults
+    image: postgres:16-alpine
+    shm_size: 256m
+    environment:
+      POSTGRES_DB: elimubora
+      POSTGRES_USER: elimubora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./deploy/setup.sh first}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Run ./deploy/setup.sh first}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./deploy/init-app-role.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U elimubora -h 127.0.0.1"]  # over TCP: not ready during first-time set-up
+      interval: 5s
+      retries: 20
+    stop_grace_period: 60s
+
+  # Runs once per "up": brings the database up to date as its owner, then exits.
+  migrate:
+    <<: *app
+    build: { context: ./backend, args: { RELEASE: "${RELEASE:-}" } }
+    restart: "no"
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora:${POSTGRES_PASSWORD}@db:5432/elimubora
+      ELIMU_DB_APP_ROLE: elimubora_app
+    depends_on:
+      db: { condition: service_healthy }
+
+  backend:
+    <<: *app
+    environment: &app-db
+      # a plain role: row-level security applies to it, and it cannot change the audit log or the schema
+      ELIMU_DATABASE_URL: postgresql+psycopg://elimubora_app:${APP_DB_PASSWORD}@db:5432/elimubora
+      ELIMU_AUTO_MIGRATE: "false"
+      ELIMU_EXPECT_BACKUPS: "true"
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    environment: *app-db
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    stop_grace_period: 120s  # let it finish the job in hand
+
+  frontend:
+    <<: *defaults
+    build:
+      context: ./frontend
+      args: { VITE_SITE_URL: "${SITE_URL:-}" }  # e.g. https://www.your-domain.co.ke
+    image: elimubora-frontend
+    ports: ["${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8088}:80"]
+    depends_on:
+      backend: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+
+  # Nightly, encrypted, and restored into a scratch database to prove it works. See README, Backups.
+  backup:
+    <<: *defaults
+    build: ./deploy/backup
+    image: elimubora-backup
+    environment:
+      PGHOST: db
+      PGUSER: elimubora
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: elimubora
+      TZ: Africa/Nairobi
+      BACKUP_PASSPHRASE: ${BACKUP_PASSPHRASE:?Run ./deploy/setup.sh first}
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-12}
+      BACKUP_REMOTE: ${BACKUP_REMOTE:-}
+    env_file: [{ path: rclone.env, required: false }]  # RCLONE_CONFIG_... for the off-site copy
+    volumes: [backups:/backups]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    stop_grace_period: 5s
+
+  https:
+    <<: *defaults
+    profiles: [https]
+    image: caddy:2-alpine
+    environment: { SITE_ADDRESS: "${SITE_ADDRESS:-localhost}" }
+    ports: ["${HTTPS_HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [frontend]
+
+  clamav:  # virus scanning of uploads: `docker compose --profile antivirus up -d`, then set
+    # ELIMU_CLAMAV_HOST=clamav in app.env. Needs about 1.5 GB of memory; it fetches virus lists itself.
+    <<: *defaults
+    profiles: [antivirus]
+    image: clamav/clamav:stable
+    volumes: [clamdb:/var/lib/clamav]
+
+volumes:
+  clamdb:
+  dbdata:
+  backups:
+  caddy:
