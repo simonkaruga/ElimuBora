@@ -144,7 +144,8 @@ def llms():
     return PlainTextResponse(f"""# ElimuBora
 
 > ElimuBora is a school management system for Kenyan schools, built and run by Avinaya Solutions Ltd (Kenya).
-> It matches M-Pesa paybill and till payments to each learner's fee statement and sends SMS receipts, keeps CBE
+> It matches M-Pesa paybill and till payments to each learner's fee statement (parents can also pay by Visa,
+> Mastercard or Airtel Money through the school's own Paystack account) and sends SMS receipts, keeps CBE
 > (CBC) and 8-4-4 assessment and report cards, runs staff payroll with PAYE, NSSF, SHIF and the housing levy,
 > keeps learner records ready for KEMIS and tracks capitation, and gives parents a phone app and a USSD balance check.
 

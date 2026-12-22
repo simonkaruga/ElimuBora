@@ -1,7 +1,7 @@
 import { AuthImg, IdCards } from "../components/Documents";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, Json } from "../api";
+import { api, download, Json } from "../api";
 import { can, useAuth } from "../auth";
 import LearnerForm from "../components/LearnerForm";
 import { Alert, Card, Empty, Field, Loading, Modal, Money, Page, Status, useAction, useApi } from "../components/ui";
@@ -99,6 +99,7 @@ function ImportModal({ onClose }: { onClose: () => void }) {
         <p className="muted" style={{ margin: 0 }}>
           Upload an Excel (.xlsx) or CSV file. Column names are matched loosely, so exports from Zeraki, Mzizi, Jibu, EduPoa or your own sheet usually work as they are.
           Recognised columns: admission no, name (or first/middle/last), gender, date of birth, grade/class, stream, UPI, birth certificate, assessment no, parent name, parent phone, fee balance.
+          {" "}Starting from scratch? <button className="btn sm ghost" onClick={() => download("/learners/import-template.xlsx", "elimubora-learners.xlsx")}>Download the template</button>
         </p>
         <Field label="File"><input type="file" accept=".xlsx,.csv" onChange={(e) => { setFile(e.target.files?.[0] || null); setResult(null); }} /></Field>
         {result && (

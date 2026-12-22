@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { savedAgent, savedSource } from "../attribution";
 import { Columns, Point } from "../components/Charts";
+import { PayLogos } from "../components/PaymentForms";
 import { Field } from "../components/ui";
 import { kes, kesShort } from "../format";
 
@@ -149,7 +150,7 @@ export const FAQ: [string, string][] = [
 
 const ROLES: [string, string, string[]][] = [
   ["The bursar", "Starts the day with the books already up to date.", [
-    "M-Pesa, bank and eCitizen payments matched to learners", "Arrears reminders by SMS and WhatsApp", "Payroll with PAYE, NSSF, SHIF and housing levy, paid to phones", "Vote heads, capitation and bank reconciliation"]],
+    "M-Pesa, card, Airtel Money, bank and eCitizen payments matched to learners", "Arrears reminders by SMS and WhatsApp", "Payroll with PAYE, NSSF, SHIF and housing levy, paid to phones", "Vote heads, capitation and bank reconciliation"]],
   ["The head teacher", "Sees the whole school on one screen.", [
     "Collections, arrears and attendance as they happen", "Early warnings when a learner starts slipping", "Timetables, cover for absent teachers", "Admissions from an online form"]],
   ["The teacher", "Marks the register in a minute, even offline.", [
@@ -320,6 +321,7 @@ export default function Landing() {
             <p>ElimuBora runs a Kenyan school: fees, the books, payroll, CBE assessment, report cards, the bus and the gate. Parents pay on their phone; the bursar stops typing receipts.</p>
             <div className="lp-cta"><Link to="/login?mode=signup" className="btn primary lg">Start a free 30 days</Link><a href="#demo" onClick={toDemo("school")} className="btn lg lp-ghost">Book a demo</a></div>
             <p className="lp-fine">Parents sign in with their phone number. No passwords, no app store.</p>
+            <div className="lp-paywith"><span>Parents pay with</span><PayLogos size={22} mpesa /></div>
           </div>
           <PayPhone />
         </div>

@@ -49,7 +49,7 @@ function AllPayments() {
         <input placeholder="Receipt, reference, payer, phone…" value={q} onChange={(e) => setQ(e.target.value)} style={{ minWidth: 240 }} />
         <select value={method} onChange={(e) => setMethod(e.target.value)}>
           <option value="">All channels</option>
-          {["mpesa", "bank", "eft", "cash", "cheque", "in_kind", "bursary", "grant", "ecitizen"].map((m) => <option key={m} value={m}>{label(m)}</option>)}
+          {["mpesa", "card", "airtel", "bank", "eft", "cash", "cheque", "in_kind", "bursary", "grant", "ecitizen"].map((m) => <option key={m} value={m}>{label(m)}</option>)}
         </select>
         <select value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">Any status</option><option value="matched">Matched</option><option value="unmatched">Unmatched</option><option value="voided">Voided</option>

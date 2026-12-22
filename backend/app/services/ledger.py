@@ -60,7 +60,7 @@ class PeriodClosed(ValueError):
 
 METHOD_ACCOUNT = {
     "cash": "1000", "mpesa": "1010", "bank": "1020", "eft": "1020", "cheque": "1020",
-    "ecitizen": "1020", "in_kind": "1030", "bursary": "1110", "grant": "1110",
+    "ecitizen": "1020", "card": "1020", "airtel": "1020", "in_kind": "1030", "bursary": "1110", "grant": "1110",
 }
 
 

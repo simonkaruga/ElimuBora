@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { cachedGet, Json } from "../api";
+import { api, cachedGet, Json } from "../api";
 import { has, useAuth } from "../auth";
 import { SignOutOthers } from "../components/SignOutOthers";
-import { StkPush } from "../components/PaymentForms";
+import { CardPay, CardResult, PayLogos, StkPush } from "../components/PaymentForms";
 import { Alert, Card, Empty, Status, Tabs } from "../components/ui";
 import { date, dateTime, kes } from "../format";
 import { ClassWeek } from "../components/TimetableGrid";
@@ -15,8 +15,21 @@ export default function ParentApp() {
   const [offline, setOffline] = useState(false);
   const [child, setChild] = useState<Json | null>(null);
   const [paying, setPaying] = useState<Json | null>(null);
+  const [byCard, setByCard] = useState<Json | null>(null);
+  const [returned, setReturned] = useState<Json | null>(null);
   const load = useCallback(() => cachedGet("/parent/children").then(({ data, offline }) => { setData(data); setOffline(offline); }).catch(() => setOffline(true)), []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {  // back from the Paystack checkout page: ?trxref=…&reference=…
+    const ref = new URLSearchParams(window.location.search).get("reference");
+    if (!ref) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    let tries = 0;
+    const ask = () => api(`/parent/card/${encodeURIComponent(ref)}`).then((c) => {
+      setReturned(c);
+      if (c.status === "pending" && ++tries < 6) setTimeout(ask, 4000); else load();
+    }).catch(() => undefined);
+    ask();
+  }, [load]);
   const fees = has(me, "fees");
   const others = me!.memberships.filter((m) => m.membership_id !== me!.active.membership_id);
   return (
@@ -29,6 +42,7 @@ export default function ParentApp() {
         <div style={{ marginTop: 14, opacity: 0.85 }}>Hello, {me!.user.full_name.split(" ")[0]}</div>
       </div>
       <div className="parent-body stack">
+        {returned && <CardResult charge={returned} />}
         {offline && <Alert tone="warn">You are offline. Showing the last balances saved on this phone.</Alert>}
         {others.length > 0 && <Alert tone="info">You also have children at {others.map((o) => o.school).join(", ")}. Sign out and in again to switch.</Alert>}
         {child ? (
@@ -43,6 +57,7 @@ export default function ParentApp() {
                 <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div></>}
                 <div className="row" style={fees ? undefined : { marginTop: 10 }}>
                   {fees && c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
+                  {fees && c.balance_cents > 0 && data.school.card && <button className="btn pay-card" onClick={() => setByCard(c)}>Pay with <PayLogos /></button>}
                   <button className="btn" onClick={() => setChild(c)}>{fees ? "Fees, results & attendance" : "Results & attendance"}</button>
                 </div>
                 {fees && data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
@@ -54,6 +69,7 @@ export default function ParentApp() {
         )}
       </div>
       {paying && <StkPush learner={paying} endpoint="/parent/pay" onClose={() => { setPaying(null); load(); }} onDone={load} />}
+      {byCard && <CardPay learner={byCard} onClose={() => { setByCard(null); load(); }} onDone={load} />}
     </div>
   );
 }

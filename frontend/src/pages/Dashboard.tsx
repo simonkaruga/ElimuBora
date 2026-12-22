@@ -47,7 +47,7 @@ function SchoolBanner() {
   );
 }
 
-const METHOD: Record<string, string> = { mpesa: "M-Pesa", bank: "Bank deposit", eft: "Bank transfer", cash: "Cash", cheque: "Cheque", in_kind: "In kind", bursary: "Bursary", grant: "Grant", ecitizen: "eCitizen" };
+const METHOD: Record<string, string> = { mpesa: "M-Pesa", card: "Card", airtel: "Airtel Money", bank: "Bank deposit", eft: "Bank transfer", cash: "Cash", cheque: "Cheque", in_kind: "In kind", bursary: "Bursary", grant: "Grant", ecitizen: "eCitizen" };
 const short = (d: string) => new Date(d).toLocaleDateString("en-KE", { day: "numeric", month: "short" });
 const long = (d: string) => new Date(d).toLocaleDateString("en-KE", { weekday: "long", day: "numeric", month: "long" });
 const pct = (v: number) => `${Math.round(v)}%`;

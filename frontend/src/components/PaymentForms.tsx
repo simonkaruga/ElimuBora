@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, Json } from "../api";
 import { kes, toCents, today } from "../format";
 import { Alert, Field, Modal, useAction } from "./ui";
 
 const METHODS: [string, string][] = [
-  ["cash", "Cash"], ["mpesa", "M-Pesa (manual)"], ["bank", "Bank deposit"], ["eft", "EFT / RTGS"], ["cheque", "Cheque"],
+  ["cash", "Cash"], ["mpesa", "M-Pesa (manual)"], ["card", "Card"], ["airtel", "Airtel Money"], ["bank", "Bank deposit"], ["eft", "EFT / RTGS"], ["cheque", "Cheque"],
   ["in_kind", "Payment in kind"], ["bursary", "Bursary"], ["grant", "Grant"], ["ecitizen", "eCitizen"],
 ];
 
@@ -132,4 +132,76 @@ export function StkPush({ learner, onClose, onDone, endpoint = "/mpesa/stk", def
       )}
     </Modal>
   );
+}
+
+/** A parent pays by Visa/Mastercard or Airtel Money on the school's Paystack checkout page. */
+export function CardPay({ learner, onClose, onDone }: { learner: Json; onClose: () => void; onDone: () => void }) {
+  const [amount, setAmount] = useState(learner.balance_cents > 0 ? String(learner.balance_cents / 100) : "");
+  const [charge, setCharge] = useState<Json | null>(null);
+  const { busy, run } = useAction();
+  const start = () => run(async () => {
+    const c = await api("/parent/card", { body: { learner_id: learner.id, amount_cents: toCents(amount) } });
+    if (c.simulated) setCharge(c);
+    else window.location.assign(c.authorization_url);
+  });
+  const simulate = (success: boolean, channel: string) => run(async () => {
+    setCharge(await api(`/paystack/simulate/${charge!.reference}?success=${success}&channel=${channel}`, { method: "POST" }));
+    onDone();
+  });
+  return (
+    <Modal title="Pay by card or Airtel Money" onClose={onClose} footer={!charge ? <>
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || !toCents(amount)} onClick={start}>Continue to payment</button>
+    </> : <button className="btn" onClick={onClose}>Close</button>}>
+      {!charge ? (
+        <div className="form">
+          <PayLogos size={24} />
+          <p className="muted" style={{ margin: 0 }}>You go to the school's secure Paystack page to pay by Visa, Mastercard or Airtel Money, then come back here. Your card details are never seen by the school or ElimuBora.</p>
+          <Field label="For"><input value={`${learner.full_name || learner.name} (${learner.admission_no})`} disabled /></Field>
+          <Field label="Amount (KES)"><input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        </div>
+      ) : <CardResult charge={charge}>
+        {charge.status === "pending" && <div className="row">
+          <span className="muted small">Demo mode (no real money):</span>
+          <button className="btn sm primary" disabled={busy} onClick={() => simulate(true, "card")}>Simulate card paid</button>
+          <button className="btn sm" disabled={busy} onClick={() => simulate(true, "airtel")}>Simulate Airtel paid</button>
+          <button className="btn sm" disabled={busy} onClick={() => simulate(false, "card")}>Simulate declined</button>
+        </div>}
+      </CardResult>}
+    </Modal>
+  );
+}
+
+export function CardResult({ charge, children }: { charge: Json; children?: ReactNode }) {
+  return (
+    <div className="stack">
+      {charge.status === "pending" && <Alert tone="info">{charge.simulated ? "Waiting for the payment." : "The payment is not finished yet. If you paid, it shows here within a few minutes."}</Alert>}
+      {charge.status === "success" && <Alert tone="ok">Paid {kes(charge.amount_cents)}{charge.method === "airtel" ? " by Airtel Money" : " by card"}. Receipt {charge.receipt_no}. An SMS confirmation has been sent.</Alert>}
+      {(charge.status === "failed" || charge.status === "abandoned") && <Alert tone="error">Not paid: {charge.result_desc || "the payment did not go through"}. No money was taken.</Alert>}
+      {children}
+    </div>
+  );
+}
+
+/** The official Visa, Mastercard and Airtel Money marks, from files Avinaya puts in public/pay/ (each brand's own
+ *  artwork, unchanged). A brand whose file is not there yet shows its name instead. */
+const PAY_BRANDS: [string, string][] = [["visa", "Visa"], ["mastercard", "Mastercard"], ["airtel-money", "Airtel Money"]];
+
+export function PayLogos({ size = 20, mpesa = false }: { size?: number; mpesa?: boolean }) {
+  const brands: [string, string][] = mpesa ? [["m-pesa", "M-Pesa"], ...PAY_BRANDS] : PAY_BRANDS;
+  return (
+    <span className="pay-logos" aria-label={brands.map(([, n]) => n).join(", ")}>
+      {brands.map(([file, name]) => <PayLogo key={file} file={file} name={name} size={size} />)}
+    </span>
+  );
+}
+
+function PayLogo({ file, name, size }: { file: string; name: string; size: number }) {
+  const [missing, setMissing] = useState(false);
+  const img = useRef<HTMLImageElement>(null);
+  useEffect(() => {  // on a prerendered page the image may have failed before React was listening
+    if (img.current?.complete && img.current.naturalWidth === 0) setMissing(true);
+  }, []);
+  return missing ? <span className="pay-logo-text">{name}</span>
+    : <img ref={img} src={`/pay/${file}.png`} alt={name} height={size} onError={() => setMissing(true)} />;
 }

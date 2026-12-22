@@ -18,22 +18,30 @@ from . import invoicing
 
 ALIASES = {
     "admission_no": ["admission_no", "admno", "adm", "admission", "admissionnumber", "admission_number", "adm_no",
-                     "regno", "studentno", "learnerno", "student_id"],
-    "full_name": ["name", "fullname", "studentname", "learnername", "full_name", "names"],
+                     "regno", "studentno", "learnerno", "student_id", "admnumber", "regnumber", "admissionnumber_",
+                     "studentnumber", "indexadmno"],
+    "full_name": ["name", "fullname", "studentname", "learnername", "full_name", "names", "studentfullname",
+                  "nameofstudent", "pupilname", "studentnames"],
     "first_name": ["first_name", "firstname", "fname", "givenname"],
     "middle_name": ["middle_name", "middlename", "othername", "othernames"],
     "last_name": ["last_name", "lastname", "surname", "lname", "familyname"],
-    "gender": ["gender", "sex"],
+    "gender": ["gender", "sex", "gendermf", "sexmf"],
     "dob": ["dob", "dateofbirth", "birthdate", "date_of_birth"],
-    "grade": ["grade", "class", "form", "level", "gradename", "classname"],
+    "grade": ["grade", "class", "form", "level", "gradename", "classname", "currentclass", "currentgrade",
+              "classstream", "gradestream", "formstream", "classform"],
     "stream": ["stream", "streamname", "section"],
     "upi": ["upi", "nemisupi", "kemisupi", "nemis", "upi_no"],
     "birth_cert_no": ["birth_cert_no", "birthcert", "birthcertificate", "birthcertificateno", "bcn", "birthcertno"],
     "assessment_no": ["assessment_no", "assessmentno", "kneccode", "indexno", "assessmentnumber"],
-    "guardian_name": ["guardian_name", "guardian", "parent", "parentname", "guardianname", "fathername", "mothername"],
+    "guardian_name": ["guardian_name", "guardian", "parent", "parentname", "guardianname", "fathername", "mothername",
+                      "parentguardian", "parentguardianname", "nameofparent"],
     "guardian_phone": ["guardian_phone", "phone", "parentphone", "guardianphone", "mobile", "contact", "telephone",
-                       "phoneno", "parentcontact"],
-    "opening_balance": ["opening_balance", "balance", "feebalance", "arrears", "balancebf", "bf", "amountdue"],
+                       "phoneno", "parentcontact", "parentguardianphone", "guardianphoneno", "parentsphone",
+                       "parentphoneno", "phonenumber", "guardiancontact", "contacts", "fatherphone", "motherphone",
+                       "primarycontact", "parentmobile"],
+    "opening_balance": ["opening_balance", "balance", "feebalance", "arrears", "balancebf", "bf", "amountdue",
+                        "balancekes", "feebalancekes", "outstanding", "outstandingbalance", "closingbalance",
+                        "arrearsbf", "feearrears", "balancecf"],
     "pathway": ["pathway", "track"],
     "boarder": ["boarder", "boarding", "isboarder", "residence"],
 }
@@ -54,17 +62,30 @@ def read_rows(filename: str, content: bytes) -> list[dict]:
         rows = list(csv.reader(io.StringIO(text)))
     if not rows:
         return []
-    header = [_key(h) for h in rows[0]]
+    # Exports from other systems often start with the school's name and a report title: the header is the first
+    # of the top rows in which at least two columns are ones we know.
+    start = next((i for i, r in enumerate(rows[:15]) if len({_key(h) for h in r} - {None}) >= 2), 0)
+    header = [_key(h) for h in rows[start]]
     out = []
-    for r in rows[1:]:
+    for n, r in enumerate(rows[start + 1:], start=start + 2):
         if not any(c not in (None, "") for c in r):
             continue
-        row = {}
+        row = {"_row": n}
         for k, v in zip(header, r):
             if k and v not in (None, "") and k not in row:
                 row[k] = v.strip() if isinstance(v, str) else v
         out.append(row)
     return out
+
+
+def split_class(value) -> tuple[str, str | None]:
+    """"Grade 7 Blue", "Form 2 East", "7B", "F2-North" -> (grade, stream). Other values stay whole."""
+    s = str(value).strip()
+    m = re.fullmatch(r"(?i)(grade|gr|g|form|f)?\s*(\d{1,2})\s*[-/ ]?\s*([a-z][a-z ]{0,30})", s)
+    if not m or m.group(3).strip().lower() in ("", "grade", "form"):
+        return s, None
+    level = "Form" if (m.group(1) or "").lower() in ("form", "f") else "Grade"
+    return f"{level} {m.group(2)}", m.group(3).strip()
 
 
 def read_table(filename: str, content: bytes) -> list[dict]:
@@ -133,7 +154,7 @@ def import_learners(db: Session, tenant_id: int, rows: list[dict], dry_run: bool
     existing = {l.admission_no.upper(): l for l in db.scalars(select(Learner).where(Learner.tenant_id == tenant_id))}
     created = updated = 0
     errors = []
-    for i, row in enumerate(rows, start=2):
+    for i, row in ((r.get("_row", n), r) for n, r in enumerate(rows, start=2)):
         try:
             with db.begin_nested():
                 adm = str(row.get("admission_no") or "").strip()
@@ -149,6 +170,10 @@ def import_learners(db: Session, tenant_id: int, rows: list[dict], dry_run: bool
                 grade = None
                 if row.get("grade"):
                     gname = _grade_name(row["grade"])
+                    if gname.lower() not in grades and not row.get("stream"):  # "Grade 7 Blue" in one column
+                        whole, stream_part = split_class(row["grade"])
+                        if stream_part and whole.lower() in grades:
+                            gname, row["stream"] = whole, stream_part
                     grade = grades.get(gname.lower())
                     if grade is None:
                         raise ValueError(f"Unknown grade '{row['grade']}' (add it under School setup first)")
@@ -207,3 +232,37 @@ def import_learners(db: Session, tenant_id: int, rows: list[dict], dry_run: bool
     if dry_run:
         db.rollback()
     return {"rows": len(rows), "created": created, "updated": updated, "errors": errors, "dry_run": dry_run}
+
+
+TEMPLATE = [("Admission no", "1024"), ("First name", "Amani"), ("Middle name", "Wanjiku"), ("Last name", "Otieno"),
+            ("Gender", "F"), ("Date of birth", "2014-03-21"), ("Grade", "Grade 7"), ("Stream", "Blue"),
+            ("UPI", ""), ("Birth certificate no", ""), ("Assessment no", ""), ("Parent name", "Jane Otieno"),
+            ("Parent phone", "0712345678"), ("Fee balance", "4500"), ("Boarder", "No")]
+
+
+def template_xlsx() -> bytes:
+    """A blank learner list with the columns we read, one example row and short notes."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Learners"
+    ws.append([h for h, _ in TEMPLATE])
+    ws.append([v for _, v in TEMPLATE])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for i, (h, _) in enumerate(TEMPLATE, start=1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = max(12, len(h) + 4)
+    ws.freeze_panes = "A2"
+    notes = wb.create_sheet("How to fill")
+    for line in ("Replace the example row with your learners, one per row. Only admission no and a name are required.",
+                 "Grade must match a grade under School setup (Grade 7, Form 2, PP1). Grade and stream may also be in "
+                 "one column, e.g. Grade 7 Blue or 7B.",
+                 "Dates: 2014-03-21 or 21/03/2014. Phones: 0712345678 or +254712345678.",
+                 "Fee balance is what the learner owes today. It is added once, for new learners only.",
+                 "An export from Zeraki, Mzizi or another system usually imports as it is: try Check file first."):
+        notes.append([line])
+    notes.column_dimensions["A"].width = 110
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

@@ -149,6 +149,25 @@ def test_excel_import_with_aliases_and_opening_balance(school):
     assert found["stream"] == "North" and found["balance_cents"] == 450000 and found["gender"] == "F"
 
 
+def test_import_finds_the_header_under_a_letterhead_and_splits_class(school):
+    csv_text = ("ST JUDE ACADEMY,,,,\n"
+                "Class list - Term 1,,,,\n"
+                ",,,,\n"
+                "Admission Number,Student Full Name,Class/Stream,Parent/Guardian Phone,Balance (KES)\n"
+                "LH1,Baraka Kiprop,7B,0711999001,1200\n"
+                "LH2,Neema Achieng,Grade 7 East,0711999002,\n"
+                "LH3,No Grade,Grade 99 West,0711999003,\n")
+    out = school.post("/api/learners/import", data={"dry_run": "false"},
+                      files={"file": ("zeraki.csv", csv_text, "text/csv")})
+    assert out["created"] == 2 and [e["row"] for e in out["errors"]] == [7]  # the row number in the file
+    a = school.get("/api/learners", params={"q": "Baraka"})["items"][0]
+    b = school.get("/api/learners", params={"q": "Neema"})["items"][0]
+    assert (a["grade"], a["stream"], a["balance_cents"]) == ("Grade 7", "B", 120000)
+    assert (b["grade"], b["stream"]) == ("Grade 7", "East")
+    r = school.c.get("/api/learners/import-template.xlsx", headers=school.h)
+    assert r.status_code == 200 and r.content[:2] == b"PK"
+
+
 def test_dashboard_and_export(school):
     school.fee_structure()
     school.learner("Z1")

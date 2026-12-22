@@ -10,7 +10,7 @@ from .config import get_settings, problems
 from . import migrate, worker
 from .db import SessionLocal, engine
 from .routers import (academics, gate, marketing, plans, site, account, accounting, admissions, assistant, attendance, auth, bank, bus, compliance, cover, dashboard, errors as error_reports,
-                      export, finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, platform, setup,
+                      export, finance, hr, insights, jobs, learners, lms, messages, mpesa, ops, parent, paystack, platform, setup,
                       timetable, senior, welfare, assets, etims)
 from .services import errors, system
 from .services.ledger import PeriodClosed
@@ -54,7 +54,7 @@ app = FastAPI(title="ElimuBora API", version="0.1.0", lifespan=lifespan,
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, parent.router, messages.router,
+for r in (auth.router, setup.router, learners.router, finance.router, mpesa.router, paystack.router, parent.router, messages.router,
           messages.ussd_router, attendance.router, academics.router, compliance.router, dashboard.router,
           export.router, hr.router, accounting.router, ops.router, bus.router, plans.router, lms.router, lms.auth_router, bank.router,
           cover.router, timetable.router,  # cover first: its paths would otherwise match /timetable/{id}

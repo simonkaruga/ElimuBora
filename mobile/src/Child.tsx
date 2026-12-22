@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Linking, RefreshControl, ScrollView, Text, View } from "react-native";
 import { api, date, Json, kes } from "./api";
-import { Pay } from "./Pay";
+import { CardPay, Pay, PayLogos } from "./Pay";
 import { c } from "./theme";
 import { Button, Card, Empty, Loading, Row, s, Tabs } from "./ui";
 
@@ -14,13 +14,13 @@ const TABS: [Tab, string, string | null][] = [["fees", "Fees", "fees"], ["result
 const EMPTY = { fees: null, results: null, homework: null, timetable: null, attendance: null, wallet: null, bus: null };
 const clock = (s: string) => new Date(s).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" });
 
-export function Child({ child, features, start, onBack, onChanged }: { child: Json; features: string[] | null; start?: Tab; onBack: () => void; onChanged: () => void }) {
+export function Child({ child, features, start, card, onBack, onChanged }: { child: Json; features: string[] | null; start?: Tab; card?: boolean; onBack: () => void; onChanged: () => void }) {
   const has = (f: string | null) => !f || !features || features.includes(f);
   const [data, setData] = useState<Record<Tab, any>>(EMPTY);
   const tabs = TABS.filter(([k, , f]) => has(f) && (k !== "bus" || data.bus === null || data.bus.route || data.bus.trips.length))
     .map(([k, l]) => [k, l] as [Tab, string]);
   const [tab, setTab] = useState<Tab>(start && tabs.some(([k]) => k === start) ? start : has("fees") ? "fees" : "results");
-  const [pay, setPay] = useState<"fees" | "wallet" | null>(null);
+  const [pay, setPay] = useState<"fees" | "wallet" | "card" | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
@@ -50,7 +50,7 @@ export function Child({ child, features, start, onBack, onChanged }: { child: Js
           <Text style={{ fontSize: 16, marginTop: 8, fontWeight: "600", color: child.balance_cents > 0 ? c.bad : c.good }}>
             {child.balance_cents > 0 ? `Balance ${kes(child.balance_cents)}` : child.balance_cents < 0 ? `In credit ${kes(-child.balance_cents)}` : "Fees fully paid"}
           </Text>
-          {has("fees") && child.balance_cents > 0 && child.status === "active" ? <View style={{ marginTop: 10 }}><Button title="Pay with M-Pesa" onPress={() => setPay("fees")} /></View> : null}
+          {has("fees") && child.balance_cents > 0 && child.status === "active" ? <View style={{ marginTop: 10, gap: 8 }}><Button title="Pay with M-Pesa" onPress={() => setPay("fees")} />{card ? <><Button title="Pay by card or Airtel Money" kind="plain" onPress={() => setPay("card")} /><PayLogos /></> : null}</View> : null}
         </Card>
         <Tabs value={tab} onChange={setTab} tabs={tabs} />
         {error ? <Empty>{error}</Empty> : d === null ? <Loading /> : <>
@@ -86,7 +86,8 @@ export function Child({ child, features, start, onBack, onChanged }: { child: Js
           </>}
         </>}
       </ScrollView>
-      {pay ? <Pay child={child} wallet={pay === "wallet"} onClose={() => setPay(null)} onDone={paid} /> : null}
+      {pay === "card" ? <CardPay child={child} onClose={() => setPay(null)} onDone={paid} /> :
+        pay ? <Pay child={child} wallet={pay === "wallet"} onClose={() => setPay(null)} onDone={paid} /> : null}
     </View>
   );
 }

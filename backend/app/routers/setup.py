@@ -624,3 +624,60 @@ def remove_payout_keys(ctx: Ctx = Depends(require("director"))):
         audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.payout_keys_removed", "tenant", ctx.tenant_id)
         ctx.db.commit()
     return _keys_out(None)
+
+
+# ---------------------------------------------------------------- Paystack (parents pay by card or Airtel Money)
+
+class PaystackKeysIn(BaseModel):
+    public_key: str = Field(pattern=r"^pk_(live|test)_[A-Za-z0-9]{20,100}$")
+    secret_key: str = Field(pattern=r"^sk_(live|test)_[A-Za-z0-9]{20,100}$")
+
+
+def _paystack_out(row) -> dict:
+    from ..services import paystack
+    return {"set": row is not None, "public_key": row.public_key if row else None,
+            "live": bool(row and row.public_key.startswith("pk_live_")),
+            "webhook_url": paystack.webhook_url(row.hook) if row else None,
+            "updated_at": row.updated_at if row else None}
+
+
+@router.get("/paystack-keys")
+def get_paystack_keys(ctx: Ctx = Depends(require(*ADMIN))):
+    """Whether parents can pay by card or Airtel Money. The secret key is never sent back."""
+    from ..models import SchoolPaystackKeys
+    return _paystack_out(ctx.db.get(SchoolPaystackKeys, ctx.tenant_id))
+
+
+@router.put("/paystack-keys")
+def set_paystack_keys(body: PaystackKeysIn, ctx: Ctx = Depends(require("director"))):
+    """From the school's own Paystack dashboard (Settings > API Keys & Webhooks). Money settles to the school's
+    bank; Avinaya never holds it. Director only, signed in with two-step sign-in."""
+    from ..models import SchoolPaystackKeys
+    from ..security import seal
+    from ..services import paystack
+    from ..util import now
+    _need_two_step(ctx)
+    if body.public_key[3:7] != body.secret_key[3:7]:
+        raise HTTPException(422, "Use the public and secret keys from the same mode (both live or both test)")
+    row = ctx.db.get(SchoolPaystackKeys, ctx.tenant_id)
+    if row is None:
+        row = SchoolPaystackKeys(tenant_id=ctx.tenant_id, hook=paystack.new_hook())
+    row.public_key, row.sealed_secret_key = body.public_key.strip(), seal(body.secret_key.strip())
+    row.updated_at, row.updated_by = now(), ctx.user.id
+    ctx.db.add(row)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.paystack_keys_set", "tenant", ctx.tenant_id,
+          live=row.public_key.startswith("pk_live_"))
+    ctx.db.commit()
+    return _paystack_out(row)
+
+
+@router.delete("/paystack-keys")
+def remove_paystack_keys(ctx: Ctx = Depends(require("director"))):
+    from ..models import SchoolPaystackKeys
+    _need_two_step(ctx)
+    row = ctx.db.get(SchoolPaystackKeys, ctx.tenant_id)
+    if row is not None:
+        ctx.db.delete(row)
+        audit(ctx.db, ctx.tenant_id, ctx.user.id, "school.paystack_keys_removed", "tenant", ctx.tenant_id)
+        ctx.db.commit()
+    return _paystack_out(None)
