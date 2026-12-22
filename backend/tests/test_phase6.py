@@ -117,7 +117,7 @@ def test_unpaid_invoice_warns_then_locks_and_payment_unlocks(school, client):
     assert any(p["reference"] == "LOCKPAY" + str(tid) for p in _items(school.get("/api/finance/payments")))
     # pay ElimuBora by M-Pesa prompt: a cancelled prompt changes nothing, a paid one unlocks at once
     req = school.post("/api/subscription/pay", {"phone": school.phone})
-    assert req["amount_cents"] == 2 * 3500
+    assert req["amount_cents"] == 2 * billing.PLANS["core"]["rate_cents"]
     url = f"/api/subscription/pay/{req['checkout_request_id']}"
     assert school.post(url + "/simulate?success=false")["status"] == "failed"
     assert school.get("/api/auth/me")["billing"]["read_only"]
@@ -138,27 +138,27 @@ def _items(r):
 def test_paybill_payments_part_pay_credit_and_unmatched(client):
     s = School(client)
     admin = _platform_user(client, "admin")
-    add_learners(s, 4)  # 4 x KES 35 = 140
+    add_learners(s, 4)  # 4 x KES 100 = 400
     tid = put(s, trial_ends_on=None, plan="core")
     bill(tid)
     inv = s.get("/api/subscription")["invoices"][0]
-    c2b(client, inv["number"].lower(), 100, f"PB{tid}A")
-    c2b(client, inv["number"], 100, f"PB{tid}A")  # Safaricom repeats a callback: counted once
+    c2b(client, inv["number"].lower(), 300, f"PB{tid}A")
+    c2b(client, inv["number"], 300, f"PB{tid}A")  # Safaricom repeats a callback: counted once
     i = s.get("/api/subscription")["invoices"][0]
-    assert (i["status"], i["paid_cents"], i["left_cents"]) == ("unpaid", 10000, 4000)
-    c2b(client, "no such school", 90, f"PB{tid}B")
+    assert (i["status"], i["paid_cents"], i["left_cents"]) == ("unpaid", 30000, 10000)
+    c2b(client, "no such school", 190, f"PB{tid}B")
     p = next(x for x in admin.get("/api/platform/payments?unmatched=true") if x["reference"] == f"PB{tid}B")
     admin.post(f"/api/platform/payments/{p['id']}/assign", {"tenant_id": tid})
     admin.post(f"/api/platform/payments/{p['id']}/assign", {"tenant_id": tid}, expect=409)
     sub = s.get("/api/subscription")
-    assert sub["invoices"][0]["status"] == "paid" and sub["credit_cents"] == 5000
+    assert sub["invoices"][0]["status"] == "paid" and sub["credit_cents"] == 9000
     # credit is spent on the next invoice as it is issued
     r = s.post("/api/subscription/plan", {"plan": "complete"})
-    assert r["takes_effect"] == "now" and r["invoice"]["amount_cents"] == 4 * 2500
-    assert r["invoice"]["left_cents"] == 5000
+    assert r["takes_effect"] == "now" and r["invoice"]["amount_cents"] == 4 * 8000
+    assert r["invoice"]["left_cents"] == 4 * 8000 - 9000
     # voiding gives the money back as credit
     admin.post(f"/api/platform/invoices/{r['invoice']['id']}/void")
-    assert s.get("/api/subscription")["credit_cents"] == 5000
+    assert s.get("/api/subscription")["credit_cents"] == 9000
     # another school sees none of it, and a used reference is refused
     other = School(client)
     assert other.get("/api/subscription")["payments"] == []
@@ -186,7 +186,7 @@ def test_downgrade_waits_for_next_term_and_upgrades_number_across_schools(client
     bill(tid)
     me = a.get("/api/auth/me")["billing"]
     assert me["plan"] == "core" and me["pending_plan"] is None and "hr" not in me["features"]
-    assert a.get("/api/subscription")["invoices"][0]["rate_cents"] == 3500
+    assert a.get("/api/subscription")["invoices"][0]["rate_cents"] == billing.PLANS["core"]["rate_cents"]
 
 
 def test_voided_term_is_waived_and_sweep_survives(school, client):

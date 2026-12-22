@@ -1397,6 +1397,7 @@ class PlatformStkRequest(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | success | failed
     result_desc: Mapped[str | None] = mapped_column(String(300))
     payment_id: Mapped[int | None] = mapped_column(ForeignKey("platform_payments.id"))
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("platform_invoices.id"))  # paid first, e.g. a year ahead
     requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

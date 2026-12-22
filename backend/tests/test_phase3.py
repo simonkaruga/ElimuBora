@@ -103,7 +103,9 @@ def test_leave_balance_overlap_and_approval(school):
     school.post(f"/api/hr/leave/{r['id']}/decide", {"decision": "approved"}, expect=403)  # not your own
     colleague(school).post(f"/api/hr/leave/{r['id']}/decide", {"decision": "approved"})
     me = school.get("/api/hr/me")
-    assert next(b for b in me["profile"]["leave"] if b["name"] == "Annual")["remaining"] == 16
+    # leave counts against the year it is taken in: late in December, two Mondays on is already next year
+    left = 16 if monday.year == date.today().year else 21
+    assert next(b for b in me["profile"]["leave"] if b["name"] == "Annual")["remaining"] == left
 
 
 # ------------------------------------------------------------------ accounting

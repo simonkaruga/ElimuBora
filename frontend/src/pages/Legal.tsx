@@ -113,7 +113,7 @@ export function Terms() {
       <h2>Plans and payment</h2>
       <ul>
         <li>A new school gets every feature free for 30 days. After that it is on the plan it chose.</li>
-        <li>Core costs KES 35 and Complete KES 60 per active learner per term. The Free plan costs nothing. Prices are
+        <li>Core costs KES 100 and Complete KES 180 per active learner per term. A school that pays three terms at once gets 10% off those terms. The Free plan costs nothing. Prices are
           shown on the website and on each invoice.</li>
         <li>{COMPANY} invoices once a term. An invoice is due within 30 days. If it is still unpaid 14 days after that,
           staff accounts become read-only until it is paid. Parents, learners and M-Pesa fee payments are never blocked,

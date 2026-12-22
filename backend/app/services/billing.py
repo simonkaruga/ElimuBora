@@ -33,15 +33,17 @@ log = logging.getLogger("elimubora.billing")
 PLANS = {
     "free": {"name": "Free", "rate_cents": 0,
              "summary": "Learner records, attendance, CBE and 8-4-4 report cards, parent app (view only)"},
-    "core": {"name": "Core", "rate_cents": 3500,
+    "core": {"name": "Core", "rate_cents": 10000,
              "summary": "Free plus fees, M-Pesa, bank and eCitizen matching, STK push, arrears engine, exams and "
                         "analytics, SMS and WhatsApp"},
-    "complete": {"name": "Complete", "rate_cents": 6000,
+    "complete": {"name": "Complete", "rate_cents": 18000,
                  "summary": "Core plus accounting, payroll, capitation and vote heads, KEMIS register, transport, "
                             "boarding, stores, multi-branch"},
 }
 RANK = {"free": 0, "core": 1, "complete": 2}
 COMMISSION_DAYS = 365  # agents earn on invoices issued in a school's first year
+TERMS_A_YEAR = 3
+YEAR = "year"  # invoice kind: three terms paid ahead at a discount. Unpaid it is only an offer: never owed
 
 # What each paid feature needs. The master plan's pricing table names most of them; homework and quizzes,
 # timetables, insights, the assistant, HR and the library are not in it and are placed here by judgement.
@@ -134,7 +136,8 @@ def owed(db: Session, tenant_id: int) -> tuple[int, date | None]:
     """(amount still unpaid, the earliest due date among unpaid invoices)."""
     left, due = db.execute(select(func.coalesce(func.sum(PlatformInvoice.amount_cents - PlatformInvoice.paid_cents), 0),
                                   func.min(PlatformInvoice.due_on))
-                           .where(PlatformInvoice.tenant_id == tenant_id, PlatformInvoice.status == "unpaid")).one()
+                           .where(PlatformInvoice.tenant_id == tenant_id, PlatformInvoice.status == "unpaid",
+                                  PlatformInvoice.kind != YEAR)).one()
     return int(left), due
 
 
@@ -231,12 +234,16 @@ def term_invoice(db: Session, tenant_id: int, period: str) -> PlatformInvoice | 
 
 
 def _new_invoice(db: Session, t: Tenant, on: date, period: str, kind: str, plan: str, learners: int,
-                 rate_cents: int, due_days: int | None = None) -> PlatformInvoice:
+                 rate_cents: int, due_days: int | None = None, amount_cents: int | None = None,
+                 reference: str | None = None) -> PlatformInvoice:
     seq = db.scalar(text("SELECT nextval('platform_invoice_seq')"))
     days = get_settings().invoice_due_days if due_days is None else due_days
+    amount = learners * rate_cents if amount_cents is None else amount_cents
     inv = PlatformInvoice(tenant_id=t.id, number=f"EB-{on.year}-{seq:05d}", period=period, kind=kind, plan=plan,
-                          learners=learners, rate_cents=rate_cents, amount_cents=learners * rate_cents,
+                          learners=learners, rate_cents=rate_cents, amount_cents=amount, reference=reference,
                           issued_on=on, due_on=on + timedelta(days=days))
+    if amount == 0:
+        inv.status, inv.paid_on = "paid", on
     db.add(inv)
     db.flush()
     use_credit(db, t.id)
@@ -259,11 +266,88 @@ def issue_invoice(db: Session, t: Tenant, on: date | None = None) -> PlatformInv
     learners = active_learners(db, t.id)
     if rate == 0 or learners == 0:
         return None
+    paid_ahead = (t.settings or {}).get("prepaid") or {}
+    if paid_ahead.get("terms_left", 0) > 0:
+        return _prepaid_term(db, t, on, period, learners, rate, paid_ahead)
     # the first invoice after a free trial is due sooner: the school has already had a month to try it
     first = t.trial_ends_on is not None and not db.scalar(
         select(PlatformInvoice.id).where(PlatformInvoice.tenant_id == t.id).limit(1))
     return _new_invoice(db, t, on, period, "term", plan_code(t), learners, rate,
                         get_settings().first_invoice_due_days if first else None)
+
+
+# ----------------------------------------------------------------------------------------------- a year ahead
+
+def annual_pct(t: Tenant) -> int:
+    pct = (t.settings or {}).get("annual_discount_pct")
+    return int(get_settings().annual_discount_pct if pct is None else pct)
+
+
+def discounted(rate_cents: int, pct: int) -> int:
+    return round(rate_cents * (100 - pct) / 100)
+
+
+def year_quote(db: Session, t: Tenant) -> dict | None:
+    """What three terms cost paid at once, for today's active learners on the school's plan."""
+    plan, pct = plan_code(t), annual_pct(t)
+    rate, learners = PLANS[plan]["rate_cents"], active_learners(db, t.id)
+    if rate == 0 or learners == 0:
+        return None
+    full = learners * rate * TERMS_A_YEAR
+    rate_year = discounted(rate, pct) * TERMS_A_YEAR
+    return {"plan": plan, "learners": learners, "terms": TERMS_A_YEAR, "pct": pct, "full_cents": full,
+            "amount_cents": learners * rate_year, "saving_cents": full - learners * rate_year,
+            "rate_year_cents": rate_year}
+
+
+def open_year_offer(db: Session, tenant_id: int) -> PlatformInvoice | None:
+    return db.scalar(select(PlatformInvoice).where(PlatformInvoice.tenant_id == tenant_id,
+                                                   PlatformInvoice.kind == YEAR, PlatformInvoice.status == "unpaid"))
+
+
+def offer_year(db: Session, t: Tenant, on: date | None = None) -> PlatformInvoice:
+    """An invoice for the next three terms at the annual discount. Until it is paid it is only an offer: it
+    never makes a school overdue or read-only, and it lapses after year_offer_days."""
+    on = on or date.today()
+    if (t.settings or {}).get("platform_status") in ("suspended", "churned"):
+        raise HTTPException(409, "This school's account is suspended. Contact ElimuBora.")
+    left = ((t.settings or {}).get("prepaid") or {}).get("terms_left", 0)
+    if left:
+        raise HTTPException(409, f"Already paid ahead: {left} term{'s' if left != 1 else ''} still covered")
+    if (inv := open_year_offer(db, t.id)) is not None:
+        return inv
+    q = year_quote(db, t)
+    if q is None:
+        raise HTTPException(409, "Nothing to pay ahead for: the Free plan, or no active learners")
+    return _new_invoice(db, t, on, f"{on.year}-YEAR", YEAR, q["plan"], q["learners"], q["rate_year_cents"],
+                        get_settings().year_offer_days)
+
+
+def _start_year(db: Session, inv: PlatformInvoice) -> None:
+    """A year paid: the next three term invoices are covered for these learners."""
+    t = db.get(Tenant, inv.tenant_id)
+    t.settings = {**(t.settings or {}), "prepaid": {
+        "invoice": inv.number, "terms_left": TERMS_A_YEAR, "learners": inv.learners, "plan": inv.plan,
+        "pct": annual_pct(t)}}
+
+
+def _prepaid_term(db: Session, t: Tenant, on: date, period: str, learners: int, rate: int,
+                  ahead: dict) -> PlatformInvoice:
+    """A term already paid for. Only learners beyond those paid for are billed, at the same discount; a move
+    up to a dearer plan bills the difference for the paid learners too. Nothing is refunded for fewer."""
+    pct, covered = int(ahead.get("pct", 0)), min(learners, int(ahead.get("learners", 0)))
+    now_rate = discounted(rate, pct)
+    paid_rate = discounted(PLANS.get(ahead.get("plan"), PLANS["core"])["rate_cents"], pct)
+    amount = (learners - covered) * now_rate + covered * max(0, now_rate - paid_rate)
+    t.settings = {**(t.settings or {}), "prepaid": {**ahead, "terms_left": int(ahead["terms_left"]) - 1}}
+    return _new_invoice(db, t, on, period, "term", plan_code(t), learners, rate, amount_cents=amount,
+                        reference=ahead.get("invoice"))
+
+
+def lapse_year_offers(db: Session, t: Tenant, today: date) -> None:
+    inv = open_year_offer(db, t.id)
+    if inv is not None and today > inv.due_on:
+        void_invoice(db, inv)  # money paid towards it goes back to the school's credit
 
 
 def billed_rate(db: Session, tenant_id: int, period: str) -> int:
@@ -277,6 +361,8 @@ def _settle(db: Session, inv: PlatformInvoice, paid_on: date, reference: str | N
     """An invoice is fully paid: close it and credit the agent who brought the school in (first year only)."""
     inv.status, inv.paid_on = "paid", paid_on
     inv.reference = inv.reference or reference
+    if inv.kind == YEAR:
+        _start_year(db, inv)
     link = db.scalar(select(AgentSchool).where(AgentSchool.tenant_id == inv.tenant_id))
     if link is None or inv.issued_on > link.signed_on + timedelta(days=COMMISSION_DAYS):
         return None
@@ -294,6 +380,8 @@ def apply_payment(db: Session, p: PlatformPayment, first: PlatformInvoice | None
                                                     PlatformInvoice.status == "unpaid")
                       .order_by(PlatformInvoice.due_on, PlatformInvoice.id).with_for_update()
                       .execution_options(populate_existing=True)).all()
+    # a year-ahead offer takes only money meant for it (its prompt, or its number as the paybill account)
+    invs = [i for i in invs if i.kind != YEAR or i is first]
     if first is not None and first in invs:
         invs.remove(first)
         invs.insert(0, first)
@@ -379,7 +467,8 @@ def handle_c2b(db: Session, body: dict) -> PlatformPayment:
                           received_at=parse_mpesa_time(body.get("TransTime")), raw=body, invoice=inv)
 
 
-def start_stk(db: Session, t: Tenant, phone: str, amount_cents: int, user_id: int | None) -> PlatformStkRequest:
+def start_stk(db: Session, t: Tenant, phone: str, amount_cents: int, user_id: int | None,
+              invoice_id: int | None = None) -> PlatformStkRequest:
     from . import mpesa, payments
     s = get_settings()
     msisdn = normalize_phone(phone)
@@ -394,7 +483,7 @@ def start_stk(db: Session, t: Tenant, phone: str, amount_cents: int, user_id: in
     except payments.PaymentError as exc:
         raise HTTPException(422, str(exc))
     req = PlatformStkRequest(tenant_id=t.id, phone=msisdn, amount_cents=amount * 100, merchant_request_id=merchant,
-                             checkout_request_id=checkout, requested_by=user_id)
+                             checkout_request_id=checkout, requested_by=user_id, invoice_id=invoice_id)
     db.add(req)
     db.flush()
     return req
@@ -415,7 +504,8 @@ def handle_stk_callback(db: Session, body: dict) -> PlatformStkRequest | None:
     meta = {i.get("Name"): i.get("Value") for i in cb.get("CallbackMetadata", {}).get("Item", [])}
     p = record_payment(db, req.tenant_id, round(float(meta.get("Amount", 0)) * 100), "mpesa",
                        reference=str(meta.get("MpesaReceiptNumber")), phone=str(meta.get("PhoneNumber", req.phone)),
-                       received_at=parse_mpesa_time(meta.get("TransactionDate")), raw=body)
+                       received_at=parse_mpesa_time(meta.get("TransactionDate")), raw=body,
+                       invoice=db.get(PlatformInvoice, req.invoice_id) if req.invoice_id else None)
     req.status, req.payment_id = "success", p.id
     db.flush()
     return req
@@ -499,7 +589,8 @@ def remind(db: Session, t: Tenant, today: date) -> int:
                                f"are on {after}. Change plan under School setup › Plan & billing.")
         t.settings = {**(t.settings or {}), "trial_reminded": str(t.trial_ends_on)}
     for inv in db.scalars(select(PlatformInvoice).where(PlatformInvoice.tenant_id == t.id,
-                                                        PlatformInvoice.status == "unpaid")
+                                                        PlatformInvoice.status == "unpaid",
+                                                        PlatformInvoice.kind != YEAR)
                           .order_by(PlatformInvoice.due_on)).all():
         stage = _stage(inv, today)
         again = (stage in REPEATING and stage == inv.reminded and inv.reminded_on is not None
@@ -556,6 +647,7 @@ def sweep(db: Session, today: date | None = None) -> dict:
         try:
             with db.begin_nested():  # one school's problem must not stop the others
                 t = db.get(Tenant, tid)
+                lapse_year_offers(db, t, today)
                 inv = issue_invoice(db, t, today)
                 n = 0 if (t.settings or {}).get("platform_status") in ("suspended", "churned") else remind(db, t, today)
                 if (t.settings or {}).get("platform_status") not in ("suspended", "churned"):

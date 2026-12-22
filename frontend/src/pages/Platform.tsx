@@ -254,6 +254,12 @@ function Schools() {
     if (d.trim() && !/^\d+$/.test(d.trim())) return toast("Enter a whole number of MB", true);
     patch(s.id, { storage_limit_mb: d.trim() ? Number(d) : null });
   };
+  const yearOff = (s: Json) => {
+    const d = prompt(`${s.name}: % off when a year (3 terms) is paid at once. Leave blank for the standard ${s.default_discount_pct}%.`, s.annual_discount_pct ?? "");
+    if (d === null) return;
+    if (d.trim() && !(/^\d+$/.test(d.trim()) && Number(d) <= 50)) return toast("Enter a whole number from 0 to 50", true);
+    patch(s.id, { annual_discount_pct: d.trim() ? Number(d) : null });
+  };
   return (
     <Card pad={false} title={data ? `${data.length} schools` : "Schools"}
       actions={<div className="row"><input type="search" placeholder="Find a school" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} />
@@ -273,7 +279,9 @@ function Schools() {
               {s.locked_days > 0 && <div className="muted small">{s.staff_blocked ? "director only, " : ""}{s.locked_days} days read-only</div>}
               <button className="btn sm ghost" onClick={() => trial(s)}>{s.trial_ends_on ? "Change trial" : "Give a trial"}</button></td>
             <td><select value={s.status} onChange={(e) => patch(s.id, { status: e.target.value })} style={{ minWidth: 118 }}><option value="active">Active</option><option value="suspended">Suspended</option><option value="churned">Churned</option></select>
-              <button className="btn sm ghost" onClick={() => space(s)}>{s.storage_limit_mb !== null ? `${s.storage_limit_mb.toLocaleString()} MB files` : "File space"}</button></td>
+              <button className="btn sm ghost" onClick={() => space(s)}>{s.storage_limit_mb !== null ? `${s.storage_limit_mb.toLocaleString()} MB files` : "File space"}</button>
+              <button className="btn sm ghost" onClick={() => yearOff(s)}>{s.annual_discount_pct ?? s.default_discount_pct}% off a year</button>
+              {s.paid_ahead > 0 && <div className="muted small">paid ahead: {s.paid_ahead} {s.paid_ahead === 1 ? "term" : "terms"} left</div>}</td>
           </tr>))}</tbody></table></div>}
     </Card>
   );
@@ -797,7 +805,7 @@ function AgentSignup({ onDone }: { onDone: () => void }) {
           <Field label="Type"><select {...bind("kind")}><option value="private">Private</option><option value="public">Public</option></select></Field>
           <Field label="County"><input {...bind("county")} /></Field>
         </div>
-        <Field label="Plan"><div className="seg">{[["free", "Free"], ["core", "Core · KES 35"], ["complete", "Complete · KES 60"]].map(([k, l]) => <button key={k} className={f.plan === k ? "on" : ""} onClick={() => setF({ ...f, plan: k })}>{l}</button>)}</div></Field>
+        <Field label="Plan"><div className="seg">{[["free", "Free"], ["core", "Core · KES 100"], ["complete", "Complete · KES 180"]].map(([k, l]) => <button key={k} className={f.plan === k ? "on" : ""} onClick={() => setF({ ...f, plan: k })}>{l}</button>)}</div></Field>
         <div className="form cols">
           <Field label="Director / head's name"><input {...bind("full_name")} /></Field>
           <Field label="Their phone"><input inputMode="tel" {...bind("phone")} /></Field>

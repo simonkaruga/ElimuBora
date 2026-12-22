@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     trial_days: int = 30  # new schools get every Complete feature, unbilled, for this long
     invoice_due_days: int = 30
     first_invoice_due_days: int = 7  # the first invoice after a free trial
+    annual_discount_pct: int = 10  # off when a school pays three terms at once (an admin can set it per school)
+    year_offer_days: int = 14  # an unpaid pay-a-year offer lapses after this; money paid towards it becomes credit
     grace_days: int = 14  # after an invoice falls due; then staff accounts become read-only until paid
     locked_remind_days: int = 7  # while read-only, the director and bursar are reminded this often
     staff_block_days: int = 14  # days read-only before only the director can sign in (0: never)

@@ -172,7 +172,7 @@ def overview(who=Depends(platform_user("admin"))):
     paying = len(paid_by)
     by_plan = {p: sum(1 for t in tenants if t.plan == p) for p in PLANS}
     unpaid = int(db.scalar(select(func.coalesce(func.sum(PlatformInvoice.amount_cents - PlatformInvoice.paid_cents), 0))
-                           .where(PlatformInvoice.status == "unpaid")) or 0)
+                           .where(PlatformInvoice.status == "unpaid", PlatformInvoice.kind != billing.YEAR)) or 0)
     collected = int(db.scalar(select(func.coalesce(func.sum(PlatformInvoice.amount_cents), 0))
                               .where(PlatformInvoice.status == "paid", PlatformInvoice.paid_on >= year_ago)) or 0)
     due_comm = int(db.scalar(select(func.coalesce(func.sum(AgentCommission.amount_cents), 0))
@@ -268,6 +268,9 @@ def schools(who=Depends(platform_user("admin"))):
                     "billing_status": st["status"], "trial_ends_on": st["trial_ends_on"], "locked_days": st["locked_days"],
                     "staff_blocked": st["staff_blocked"],
                     "pending_plan": t.pending_plan, "storage_limit_mb": t.storage_limit_mb, "unpaid_cents": st["unpaid_cents"], "agent": codes.get(a.agent_id) if a else None,
+                    "annual_discount_pct": (t.settings or {}).get("annual_discount_pct"),
+                    "default_discount_pct": get_settings().annual_discount_pct,
+                    "paid_ahead": ((t.settings or {}).get("prepaid") or {}).get("terms_left", 0),
                     "source": (t.settings or {}).get("source"), "signed_on": a.signed_on if a else t.created_at.date(), "created_at": t.created_at})
     return out
 
@@ -277,6 +280,7 @@ class SchoolPatch(BaseModel):
     status: str | None = Field(None, pattern="^(active|suspended|churned)$")
     storage_limit_mb: int | None = Field(None, ge=0, le=2_000_000)  # null: back to the plan's figure
     trial_ends_on: date | None = None  # extend a trial, or send null / a past date to end it
+    annual_discount_pct: int | None = Field(None, ge=0, le=50)  # off for a year paid ahead; null: the default
 
 
 @router.patch("/schools/{tenant_id}")
@@ -291,6 +295,8 @@ def update_school(tenant_id: int, body: SchoolPatch, who=Depends(platform_user("
         t.trial_ends_on = body.trial_ends_on
     if "storage_limit_mb" in body.model_fields_set:
         t.storage_limit_mb = body.storage_limit_mb
+    if "annual_discount_pct" in body.model_fields_set:
+        t.settings = {**(t.settings or {}), "annual_discount_pct": body.annual_discount_pct}
     if body.status:
         t.settings = {**(t.settings or {}), "platform_status": body.status}
     audit(db, t.id, user.id, "platform.school_updated", "tenant", t.id, **body.model_dump(mode="json", exclude_unset=True))
@@ -368,7 +374,8 @@ def school_detail(tenant_id: int, who=Depends(platform_user("admin"))):
             "status": (t.settings or {}).get("platform_status", "active"), "billing": st,
             "learners": int(db.scalar(select(func.count()).where(Learner.tenant_id == t.id, Learner.status == "active")) or 0),
             "staff": staff, "support_allowed": support_allowed(t),
-            "credit_cents": _credit(db, t.id),
+            "credit_cents": _credit(db, t.id), "year": _year(db, t),
+            "annual_discount_pct": (t.settings or {}).get("annual_discount_pct"),
             "support": [_support_out(ss, name) for ss, name in db.execute(
                 select(SupportSession, User.full_name).join(User, User.id == SupportSession.user_id)
                 .where(SupportSession.tenant_id == t.id).order_by(SupportSession.id.desc()).limit(10)).all()],
@@ -1014,7 +1021,23 @@ def subscription(ctx: Ctx = Depends(require("director", "principal", "bursar")))
             "simulated": get_settings().mpesa_env == "simulate",
             "paybill": get_settings().platform_paybill, "account": t.slug,
             "invoices": [_invoice(i) for i in invs],
-            "unpaid_cents": ctx.billing["unpaid_cents"]}
+            "unpaid_cents": ctx.billing["unpaid_cents"], "year": _year(ctx.db, t)}
+
+
+def _year(db: Session, t: Tenant) -> dict:
+    offer = billing.open_year_offer(db, t.id)
+    return {"quote": billing.year_quote(db, t), "offer": _invoice(offer) if offer else None,
+            "paid_ahead": (t.settings or {}).get("prepaid") or None, "pct": billing.annual_pct(t)}
+
+
+@school_router.post("/year")
+def pay_a_year(ctx: Ctx = Depends(require("director"))):
+    """Pay three terms at once, at the annual discount: makes (or returns) the offer invoice to pay."""
+    inv = billing.offer_year(ctx.db, ctx.tenant)
+    audit(ctx.db, ctx.tenant_id, ctx.user.id, "subscription.year_offered", "platform_invoice", inv.id,
+          amount_cents=inv.amount_cents)
+    ctx.db.commit()
+    return _invoice(inv)
 
 
 class PlanIn(BaseModel):
@@ -1037,15 +1060,21 @@ def change_plan(body: PlanIn, ctx: Ctx = Depends(require("director"))):
 class PayIn(BaseModel):
     phone: str
     amount_cents: int | None = Field(None, ge=100)  # default: everything owed
+    invoice_id: int | None = None  # pay this invoice first, e.g. a year-ahead offer
 
 
 @school_router.post("/pay")
 def pay(body: PayIn, ctx: Ctx = Depends(require("director", "principal", "bursar"))):
     """Send an M-Pesa prompt to pay ElimuBora."""
-    amount = body.amount_cents or ctx.billing["unpaid_cents"]
+    inv = None
+    if body.invoice_id is not None:
+        inv = ctx.db.get(PlatformInvoice, body.invoice_id)
+        if inv is None or inv.tenant_id != ctx.tenant_id or inv.status != "unpaid":
+            raise HTTPException(404, "No unpaid invoice with that number")
+    amount = body.amount_cents or (inv.amount_cents - inv.paid_cents if inv else ctx.billing["unpaid_cents"])
     if amount <= 0:
         raise HTTPException(409, "Nothing is owed")
-    req = billing.start_stk(ctx.db, ctx.tenant, body.phone, amount, ctx.user.id)
+    req = billing.start_stk(ctx.db, ctx.tenant, body.phone, amount, ctx.user.id, inv.id if inv else None)
     ctx.db.commit()
     return {"checkout_request_id": req.checkout_request_id, "status": req.status, "amount_cents": req.amount_cents,
             "simulated": get_settings().mpesa_env == "simulate"}
