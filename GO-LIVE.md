@@ -164,3 +164,15 @@ the addresses in them to be right:
 
 Open it from the Partner portal (Schools › Open a school), give the director the one-time password by phone, and
 sit with the bursar for the first fee import. Keep their old method running alongside for the first month.
+
+Card and Airtel Money (optional, per school): the school opens its own account at paystack.com (Paystack asks for the school's business
+documents and bank account and checks them before live payments). The director then pastes
+the live public and secret keys under School setup › Support & payments, and copies the webhook URL shown there
+into Paystack (Settings › API Keys & Webhooks). Money settles to the school's bank; Avinaya never holds it. Test
+it with the school's test keys first. Parents then see "Card or Airtel Money" next to "Pay with M-Pesa".
+
+The M-Pesa, Visa, Mastercard and Airtel logos on the home page and the parent's pay button are in
+`frontend/public/pay/` (`m-pesa.png`, `visa.png`, `mastercard.png`, `airtel-money.png`). They were made from the
+copies on Wikimedia Commons. Before launch, replace each with the brand's own file under the same name, unchanged:
+Visa from brand.visa.com, Mastercard from mastercard.com/brandcenter, M-Pesa from Safaricom, and the Airtel Money
+mark (the current file is the Airtel logo) from Airtel or Paystack. A missing file shows the brand's name instead.

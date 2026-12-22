@@ -42,7 +42,7 @@ export function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const refresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
   const signOut = async () => { await unregisterPush(); await saveToken(null); onSignedOut(); };
 
-  if (open) return <Child key={`${open.id}${start}`} child={open} features={features} start={start} onBack={() => { setOpen(null); setStart(undefined); }} onChanged={load} />;
+  if (open) return <Child key={`${open.id}${start}`} child={open} features={features} start={start} card={!!home?.school?.card} onBack={() => { setOpen(null); setStart(undefined); }} onChanged={load} />;
 
   const owed = home ? home.children.reduce((t: number, ch: Json) => t + Math.max(ch.balance_cents, 0), 0) : 0;
   return (

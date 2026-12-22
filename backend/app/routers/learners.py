@@ -157,6 +157,13 @@ def id_cards(grade_id: int | None = None, stream_id: int | None = None, ctx: Ctx
     return {"school": ctx.tenant.name, "phone": ctx.tenant.phone, "year": date.today().year, "cards": out}
 
 
+@router.get("/import-template.xlsx")
+def import_template(ctx: Ctx = Depends(require(*ADMIN, "bursar", "deputy"))):
+    from fastapi.responses import Response
+    return Response(importer.template_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="elimubora-learners.xlsx"'})
+
+
 @router.get("/{learner_id}")
 def get_learner(learner_id: int, ctx: Ctx = Depends(require(*STAFF))):
     l = ctx.get(Learner, learner_id)

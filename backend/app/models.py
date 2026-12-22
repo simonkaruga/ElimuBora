@@ -372,7 +372,7 @@ class InvoiceLine(Base):
 
 # --------------------------------------------------------------------------- payments
 
-PAYMENT_METHODS = ("mpesa", "bank", "eft", "cash", "cheque", "in_kind", "bursary", "grant", "ecitizen")
+PAYMENT_METHODS = ("mpesa", "card", "airtel", "bank", "eft", "cash", "cheque", "in_kind", "bursary", "grant", "ecitizen")
 
 
 class Payment(Base):
@@ -1300,6 +1300,40 @@ class SchoolPayoutKeys(Base):
     sealed_credential: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class SchoolPaystackKeys(Base):
+    """A school's own Paystack account, so parents can pay fees by Visa/Mastercard or Airtel Money and the money
+    settles to the school's bank. The secret key is sealed (security.seal); the API never sends it back.
+    hook is the random part of the webhook URL the school pastes into its Paystack dashboard."""
+
+    __tablename__ = "school_paystack_keys"
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    public_key: Mapped[str] = mapped_column(String(120))
+    sealed_secret_key: Mapped[str] = mapped_column(Text)
+    hook: Mapped[str] = mapped_column(String(40), unique=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class CardCharge(Base):
+    """A parent's card or Airtel Money payment through the school's Paystack checkout. It becomes a Payment only
+    once Paystack's verify API says it succeeded for the full amount."""
+
+    __tablename__ = "card_charges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = tenant_fk()
+    learner_id: Mapped[int] = mapped_column(ForeignKey("learners.id"))
+    reference: Mapped[str] = mapped_column(String(60), unique=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending | success | failed | abandoned
+    channel: Mapped[str | None] = mapped_column(String(20))  # card | mobile_money
+    result_desc: Mapped[str | None] = mapped_column(String(300))
+    authorization_url: Mapped[str | None] = mapped_column(String(500))
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"))
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AgentSchool(Base):

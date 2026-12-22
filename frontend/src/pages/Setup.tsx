@@ -17,7 +17,7 @@ export default function Setup() {
   const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
   return (
     <Page title="School setup" sub="Everything here is yours to change. Nothing is locked behind a support call.">
-      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"]] as [Tab, string][]).concat(admin ? [["site", "Brand & website"]] : []).concat([["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payouts"]] : [])} />
+      <Tabs value={tab} onChange={setTab} tabs={([["school", "School profile"]] as [Tab, string][]).concat(admin ? [["site", "Brand & website"]] : []).concat([["calendar", "Terms"], ["grades", "Grades & streams"], ["voteheads", "Vote heads"], ["staff", "Staff"], ["curriculum", "Curriculum"], ["rubrics", "Rubrics"]] as [Tab, string][]).concat(sub ? [["subscription", "Plan & billing"]] : []).concat(admin ? [["access", "Support & payments"]] : [])} />
       {tab === "school" && <School />}
       {tab === "site" && admin && <Site />}
       {tab === "calendar" && <Calendar />}
@@ -27,7 +27,7 @@ export default function Setup() {
       {tab === "curriculum" && <Curriculum />}
       {tab === "rubrics" && <Rubrics />}
       {tab === "subscription" && sub && <Subscription />}
-      {tab === "access" && admin && <><SupportAccess /><PayoutKeys /></>}
+      {tab === "access" && admin && <><SupportAccess /><PayoutKeys /><PaystackKeys /></>}
     </Page>
   );
 }
@@ -558,6 +558,42 @@ function PayoutKeys() {
           </div>
           <Field label="Security credential (the initiator password encrypted with Safaricom's certificate, from the Daraja portal)"><textarea rows={3} {...bind("security_credential")} /></Field>
           <div className="row"><button className="btn primary" disabled={busy || Object.values(f).some((v) => !v.trim())} onClick={save}>Save keys</button>
+            <button className="btn ghost" onClick={() => setEdit(false)}>Cancel</button></div></>}
+      </div>
+    </Card>
+  );
+}
+
+/** The school's own Paystack account, so parents can pay fees by Visa/Mastercard or Airtel Money. */
+function PaystackKeys() {
+  const { me } = useAuth();
+  const { data, reload } = useApi("/setup/paystack-keys");
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState(false);
+  const [f, setF] = useState({ public_key: "", secret_key: "" });
+  if (!data) return <Loading />;
+  const director = can(me, "director");
+  const save = () => run(() => api("/setup/paystack-keys", { method: "PUT", body: { public_key: f.public_key.trim(), secret_key: f.secret_key.trim() } }), "Card and Airtel Money payments turned on").then((r) => { if (r) { setEdit(false); setF({ public_key: "", secret_key: "" }); reload(); } });
+  const remove = () => confirm("Turn off card and Airtel Money payments? Parents can still pay by M-Pesa.") &&
+    run(() => api("/setup/paystack-keys", { method: "DELETE" }), "Card and Airtel Money payments turned off").then(reload);
+  return (
+    <Card title="Card and Airtel Money payments" actions={director && !edit && <div className="row">
+      <button className="btn sm" onClick={() => setEdit(true)}>{data.set ? "Replace keys" : "Turn on"}</button>
+      {data.set && <button className="btn sm ghost" disabled={busy} onClick={remove}>Turn off</button>}</div>}>
+      <div className="stack">
+        {data.set ? <>
+          <div>Parents can pay by Visa, Mastercard or Airtel Money. The money goes to the school's Paystack account and on to its bank{data.live ? "" : <> <strong>(test keys: no real money moves)</strong></>}.</div>
+          <Field label="Webhook URL: paste it in Paystack under Settings, API Keys & Webhooks" hint="So payments show up even when a parent closes the page early">
+            <input value={data.webhook_url} readOnly onFocus={(e) => e.target.select()} /></Field>
+        </> : <p className="muted" style={{ margin: 0 }}>Let parents pay fees by Visa or Mastercard, or Airtel Money, as well as M-Pesa. Open a free Paystack account for the school at paystack.com, then paste its API keys here. Paystack takes a small fee on each payment and pays the rest into the school's bank.</p>}
+        {!director && <div className="muted small">Only the director can change these.</div>}
+        {edit && <>
+          <Alert>The secret key is sealed on the server and never shown again. You need two-step sign-in on to save it.</Alert>
+          <div className="form grid g2">
+            <Field label="Public key (pk_live_…)"><input value={f.public_key} onChange={(e) => setF({ ...f, public_key: e.target.value })} autoComplete="off" /></Field>
+            <Field label="Secret key (sk_live_…)"><input value={f.secret_key} onChange={(e) => setF({ ...f, secret_key: e.target.value })} type="password" autoComplete="off" /></Field>
+          </div>
+          <div className="row"><button className="btn primary" disabled={busy || !f.public_key.trim() || !f.secret_key.trim()} onClick={save}>Save keys</button>
             <button className="btn ghost" onClick={() => setEdit(false)}>Cancel</button></div></>}
       </div>
     </Card>

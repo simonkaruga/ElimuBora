@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from ..deps import Ctx, require
 from ..models import (AttendanceRecord, Guardian, Learner, LearnerGuardian, Notice, Payment, ReportCard,
                       WalletTxn)
-from ..services import balances, push, wallet
+from ..services import balances, payments, paystack, push, wallet
 from . import bus
 from .learners import build_statement
 from .mpesa import StkIn, start_stk, stk_status_for
@@ -31,7 +31,8 @@ def children(ctx: Ctx = Depends(require("parent"))):
     ids = my_learner_ids(ctx)
     learners = ctx.db.scalars(select(Learner).where(Learner.id.in_(ids)).order_by(Learner.first_name)).all() if ids else []
     bals = balances.balances_for(ctx.db, ctx.tenant_id, list(ids)) if ids else {}
-    return {"school": {"name": ctx.tenant.name, "paybill": ctx.tenant.mpesa_shortcode, "phone": ctx.tenant.phone},
+    return {"school": {"name": ctx.tenant.name, "paybill": ctx.tenant.mpesa_shortcode, "phone": ctx.tenant.phone,
+                       "card": paystack.available(ctx.db, ctx.tenant_id)},
             "children": [{"id": l.id, "name": l.full_name, "first_name": l.first_name,
                           "admission_no": l.admission_no, "grade": l.grade.name if l.grade else None,
                           "stream": l.stream.name if l.stream else None, "status": l.status,
@@ -81,6 +82,40 @@ def pay(body: PayIn, ctx: Ctx = Depends(require("parent"))):
     _mine(ctx, body.learner_id)
     return start_stk(ctx, StkIn(learner_id=body.learner_id, phone=body.phone or ctx.user.phone or "",
                                 amount_cents=body.amount_cents))
+
+
+class CardIn(BaseModel):
+    learner_id: int
+    amount_cents: int = Field(ge=100)
+
+
+@router.post("/card")
+def pay_by_card(body: CardIn, ctx: Ctx = Depends(require("parent"))):
+    """Visa/Mastercard or Airtel Money through the school's Paystack checkout. Returns the page to open."""
+    learner = _mine(ctx, body.learner_id)
+    try:
+        charge = paystack.start(ctx.db, ctx.tenant, learner, body.amount_cents, ctx.user)
+    except payments.PaymentError as exc:
+        raise HTTPException(422, str(exc))
+    except Exception:
+        raise HTTPException(502, "Paystack could not be reached. Try again, or pay with M-Pesa.")
+    ctx.db.commit()
+    return paystack.out(charge, ctx.db)
+
+
+@router.get("/card/{reference}")
+def card_status(reference: str, ctx: Ctx = Depends(require("parent"))):
+    """After the checkout page sends the parent back: ask Paystack, record the payment if it went through."""
+    charge = paystack.charge_by_reference(ctx.db, reference, ctx.tenant_id)
+    if charge is None or charge.learner_id not in my_learner_ids(ctx):
+        raise HTTPException(404, "Unknown payment")
+    if charge.status == "pending" and not paystack.simulated():
+        try:
+            charge = paystack.check(ctx.db, charge.id)
+            ctx.db.commit()
+        except Exception:
+            ctx.db.rollback()
+    return paystack.out(charge, ctx.db)
 
 
 @router.get("/pay/{checkout_id}")

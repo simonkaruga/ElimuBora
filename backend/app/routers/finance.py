@@ -156,7 +156,7 @@ def list_payments(status: str | None = None, method: str | None = None, learner_
 class PaymentIn(BaseModel):
     learner_id: int | None = None
     amount_cents: int = Field(gt=0)
-    method: str = Field(pattern="^(mpesa|bank|eft|cash|cheque|in_kind|bursary|grant|ecitizen)$")
+    method: str = Field(pattern="^(mpesa|card|airtel|bank|eft|cash|cheque|in_kind|bursary|grant|ecitizen)$")
     reference: str | None = None
     payer_name: str | None = None
     payer_phone: str | None = None

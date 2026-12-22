@@ -861,3 +861,11 @@ tr.clickable:hover td { background: var(--brand-50); }
 .gd-foot a { color: var(--brand-700); }
 @media (max-width: 900px) { .gd-main { grid-template-columns: minmax(0, 1fr); gap: 32px; padding-top: 32px; } .gd-more { position: static; } }
 @media (max-width: 640px) { .gd-links { display: none; } .gd-top-in { justify-content: space-between; } .gd-article h2 { font-size: 21px; } .gd-cta { padding: 22px 18px; } }
+
+.pay-logos { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pay-logos img { display: block; width: auto; }
+.pay-logo-text { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.btn.pay-card { display: inline-flex; align-items: center; gap: 8px; }
+.lp-paywith { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; font-size: 13px; }
+.lp-paywith .pay-logos img, .lp-paywith .pay-logo-text { background: #fff; border-radius: 6px; padding: 4px 8px; box-sizing: content-box; }
+.lp-paywith .pay-logo-text { color: var(--ink); border: 0; }
