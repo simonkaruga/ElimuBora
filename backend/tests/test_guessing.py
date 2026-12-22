@@ -74,6 +74,7 @@ def test_authenticator_codes_count_per_day_everywhere(school):
 
 def test_one_address_cannot_try_many_accounts(client, monkeypatch):
     monkeypatch.setattr(auth, "LOGIN_FAILS_PER_ADDRESS", 3)
+    throttle.clear("login-ip:testclient")  # wrong passwords in earlier tests came from the same address
     try:
         for _ in range(3):
             r = client.post("/api/auth/login", json={"identifier": unique_phone(), "password": "guess-123"})
