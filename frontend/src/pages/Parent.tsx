@@ -55,9 +55,9 @@ export default function ParentApp() {
                 <div className="spread"><div><strong style={{ fontSize: 16 }}>{c.name}</strong><div className="muted small">{c.grade} {c.stream} · Adm {c.admission_no}</div></div></div>
                 {fees && <><div className="muted small" style={{ marginTop: 10 }}>Fee balance</div>
                 <div className={`bal ${c.balance_cents > 0 ? "owe" : "credit"}`}>{c.balance_cents < 0 ? `${kes(-c.balance_cents)} credit` : c.balance_cents === 0 ? "Fully paid" : kes(c.balance_cents)}</div></>}
-                <div className="row" style={fees ? undefined : { marginTop: 10 }}>
+                <div className="row wrap" style={fees ? undefined : { marginTop: 10 }}>
                   {fees && c.balance_cents > 0 && <button className="btn primary" onClick={() => setPaying(c)}>Pay with M-Pesa</button>}
-                  {fees && c.balance_cents > 0 && data.school.card && <button className="btn pay-card" onClick={() => setByCard(c)}>Pay with <PayLogos /></button>}
+                  {fees && c.balance_cents > 0 && data.school.card && <button className="btn pay-card" onClick={() => setByCard(c)}>Pay with <PayLogos size={16} /></button>}
                   <button className="btn" onClick={() => setChild(c)}>{fees ? "Fees, results & attendance" : "Results & attendance"}</button>
                 </div>
                 {fees && data.school.paybill && <div className="muted small" style={{ marginTop: 10 }}>Or pay via Paybill <strong>{data.school.paybill}</strong>, account <strong>{c.admission_no}</strong></div>}
