@@ -149,7 +149,7 @@ def llms():
 > keeps learner records ready for KEMIS and tracks capitation, and gives parents a phone app and a USSD balance check.
 
 - Who it is for: private and public pre-primary, primary, junior and senior schools in Kenya.
-- Pricing: per learner per term. Free plan (KES 0), Core (KES 35), Complete (KES 60). Every school starts with
+- Pricing: per learner per term. Free plan (KES 0), Core (KES 100), Complete (KES 180); 10% off when a year (three terms) is paid at once. Every school starts with
   30 days of every feature. No set-up fee. Details: {b}/#pricing
 - Data: each school's records are kept apart inside the database itself; a school can download all its data at
   any time. Personal data is handled under Kenya's Data Protection Act, 2019. Privacy policy: {b}/privacy

@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.models import AssistantSession, Exam, PlatformUser, QuizAttempt, StkRequest, User
 from app.security import hash_password
-from app.services import assistant
+from app.services import assistant, billing
 from tests.conftest import School, unique_phone
 
 
@@ -353,10 +353,10 @@ def test_agent_signup_invoice_and_commission(client):
     admin.post("/api/platform/invoices/generate")
     again = admin.post("/api/platform/invoices/generate")
     sub = s.get("/api/subscription")
-    assert len(sub["invoices"]) == 1 and sub["invoices"][0]["amount_cents"] == 3 * 3500
+    assert len(sub["invoices"]) == 1 and sub["invoices"][0]["amount_cents"] == 3 * billing.PLANS["core"]["rate_cents"]
     assert again["issued"] == 0  # one invoice per school per period
     paid = admin.post(f"/api/platform/invoices/{sub['invoices'][0]['id']}/paid", {"reference": "QWE123"})
-    assert paid["commission_cents"] == round(3 * 3500 * 0.10)
+    assert paid["commission_cents"] == round(3 * billing.PLANS["core"]["rate_cents"] * 0.10)
     admin.post(f"/api/platform/invoices/{sub['invoices'][0]['id']}/paid", {}, expect=409)
     mine = ag.get("/api/platform/agent/commissions")
     assert mine["due_cents"] == paid["commission_cents"]

@@ -171,8 +171,8 @@ const KENYA: [string, string][] = [
 
 const PLANS = [
   { code: "free", name: "Free", rate: 0, has: "Learner records, attendance, CBE and 8-4-4 report cards, the parent app to view" },
-  { code: "core", name: "Core", rate: 3500, has: "Everything in Free, plus fees and M-Pesa matching, arrears, exams and analysis, SMS and WhatsApp, timetables, homework" },
-  { code: "complete", name: "Complete", rate: 6000, has: "Everything in Core, plus accounting, payroll, capitation and vote heads, KEMIS, transport, boarding, stores, branches" },
+  { code: "core", name: "Core", rate: 10000, has: "Everything in Free, plus fees and M-Pesa matching, arrears, exams and analysis, SMS and WhatsApp, timetables, homework" },
+  { code: "complete", name: "Complete", rate: 18000, has: "Everything in Core, plus accounting, payroll, capitation and vote heads, KEMIS, transport, boarding, stores, branches" },
 ];
 
 function Pricing() {
@@ -181,7 +181,7 @@ function Pricing() {
     <section className="lp-section" id="pricing">
       <div className="lp-wrap">
         <h2>Pay per learner, per term</h2>
-        <p className="lp-lead">No set-up fee. Every school starts with 30 days of everything, and can take all its data out at any time.</p>
+        <p className="lp-lead">No set-up fee. Every school starts with 30 days of everything, and can take all its data out at any time. Pay a whole year (three terms) at once and get 10% off.</p>
         <label className="lp-slider">
           <span>Learners at your school: <strong>{n.toLocaleString()}</strong></span>
           <input type="range" min={50} max={2000} step={10} value={n} onChange={(e) => setN(+e.target.value)} />
@@ -192,6 +192,7 @@ function Pricing() {
               <h3>{p.name}</h3>
               <div className="lp-rate">{p.rate ? `KES ${p.rate / 100}` : "KES 0"} <span>a learner a term</span></div>
               <div className="lp-total">{p.rate ? <>{kes(p.rate * n)} <span>a term for {n.toLocaleString()} learners</span></> : <>Free <span>for any number of learners</span></>}</div>
+              {p.rate > 0 && <div className="lp-year">or {kes(Math.round(p.rate * 0.9) * 3 * n)} for a whole year paid at once</div>}
               <p>{p.has}</p>
               <Link className={`btn ${p.code === "core" ? "primary" : ""}`} to="/login?mode=signup">Start with {p.name}</Link>
             </div>

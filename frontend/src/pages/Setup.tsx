@@ -304,7 +304,7 @@ function Subscription() {
   const { me, refresh } = useAuth();
   const { data, reload } = useApi("/subscription");
   const { busy, run } = useAction();
-  const [paying, setPaying] = useState(false);
+  const [paying, setPaying] = useState<false | { owed: number; invoice?: number }>(false);
   if (!data) return <Loading />;
   const b = data.billing;
   const rank = (code: string) => data.plans.findIndex((p: Json) => p.code === code);
@@ -327,7 +327,7 @@ function Subscription() {
           <div className="spread" style={{ flexWrap: "wrap", gap: 12 }}>
             <div><div className="muted small">You owe ElimuBora</div><div style={{ fontSize: 24, fontWeight: 650 }}>{money(data.unpaid_cents)}</div>
               <div className="muted small">Or pay to M-Pesa paybill <strong>{data.paybill}</strong>, account <strong>{data.account}</strong></div></div>
-            <button className="btn primary" onClick={() => setPaying(true)}>Pay with M-Pesa</button>
+            <button className="btn primary" onClick={() => setPaying({ owed: data.unpaid_cents })}>Pay with M-Pesa</button>
           </div>
         </Card>
       )}
@@ -343,11 +343,14 @@ function Subscription() {
           </Card>
         ))}
       </div>
+      <YearAhead y={data.year} director={me?.active.role === "director"} paybill={data.paybill}
+        onPay={(inv) => setPaying({ owed: inv.left_cents, invoice: inv.id })} onChanged={done} />
       <Card pad={false} title="ElimuBora invoices" actions={data.credit_cents > 0 && <span className="small">Credit: <strong>{money(data.credit_cents)}</strong>, used on your next invoice</span>}>
         {data.invoices.length === 0 ? <Empty>No invoices yet. You are billed once a term for active learners.</Empty> : (
           <div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Term</th><th className="num">Learners</th><th className="num">Amount</th><th className="num">Left to pay</th><th>Due</th><th>Status</th></tr></thead>
             <tbody>{data.invoices.map((i: Json) => (
-              <tr key={i.id}><td>{i.number}</td><td>{i.period} {i.kind !== "term" && <span className="muted small">upgrade to {i.plan}</span>}</td><td className="num">{i.learners}</td><td className="num">{money(i.amount_cents)}</td><td className="num">{i.left_cents ? money(i.left_cents) : "—"}</td><td>{date(i.due_on)}</td>
+              <tr key={i.id}><td>{i.number}</td><td>{i.kind === "year" ? "A year ahead (3 terms)" : i.period} {i.kind.startsWith("upgrade") && <span className="muted small">upgrade to {i.plan}</span>}
+                {i.kind === "term" && i.reference?.startsWith("EB-") && <span className="muted small">paid ahead</span>}</td><td className="num">{i.learners}</td><td className="num">{money(i.amount_cents)}</td><td className="num">{i.left_cents ? money(i.left_cents) : "—"}</td><td>{date(i.due_on)}</td>
                 <td><Badge tone={i.status === "paid" ? "green" : i.status === "void" ? undefined : i.overdue ? "red" : "amber"}>{i.overdue ? "overdue" : i.status}</Badge></td></tr>
             ))}</tbody></table></div>
         )}
@@ -358,12 +361,39 @@ function Subscription() {
             <tbody>{data.payments.map((p: Json) => <tr key={p.id}><td>{date(p.received_at)}</td><td>{p.reference || p.method}</td><td className="num">{money(p.amount_cents)}</td></tr>)}</tbody></table>
         </Card>
       )}
-      {paying && <PayElimuBora owed={data.unpaid_cents} phone={me?.user.phone || ""} onClose={() => setPaying(false)} onDone={done} />}
+      {paying && <PayElimuBora owed={paying.owed} invoice={paying.invoice} phone={me?.user.phone || ""} onClose={() => setPaying(false)} onDone={done} />}
     </div>
   );
 }
 
-function PayElimuBora({ owed, phone: mine, onClose, onDone }: { owed: number; phone: string; onClose: () => void; onDone: () => void }) {
+/** Pay three terms at once for a discount. Until it is paid it is only an offer: it never makes the school overdue. */
+function YearAhead({ y, director, paybill, onPay, onChanged }: { y: Json; director: boolean; paybill: string; onPay: (inv: Json) => void; onChanged: () => void }) {
+  const { busy, run } = useAction();
+  if (y.paid_ahead) {
+    const left = y.paid_ahead.terms_left;
+    return <Alert tone="ok">Paid a year ahead (invoice {y.paid_ahead.invoice}) for {y.paid_ahead.learners} learners: {left} {left === 1 ? "term" : "terms"} still covered. New learners beyond those are billed at the same {y.paid_ahead.pct}% off.</Alert>;
+  }
+  if (!y.quote || !y.pct) return null;
+  const q = y.quote;
+  const start = () => run(() => api("/subscription/year", { method: "POST" })).then((inv) => { if (inv) { onChanged(); onPay(inv); } });
+  return (
+    <Card title={`Pay a year ahead and save ${q.pct}%`}>
+      <div className="spread" style={{ flexWrap: "wrap", gap: 12 }}>
+        <div className="stack tight">
+          <div><span style={{ fontSize: 22, fontWeight: 650 }}>{money(q.amount_cents)}</span> <span className="muted small">for {q.terms} terms, {q.learners} learners</span></div>
+          <div className="small">Instead of {money(q.full_cents)} term by term: you save <strong>{money(q.saving_cents)}</strong>. Your next {q.terms} term invoices are then already paid.</div>
+          {y.offer && <div className="muted small">Offer {y.offer.number} is open until {date(y.offer.due_on)}{y.offer.paid_cents > 0 ? `, ${money(y.offer.paid_cents)} paid so far` : ""}. Or pay to paybill <strong>{paybill}</strong>, account <strong>{y.offer.number}</strong>.</div>}
+        </div>
+        {director ? (y.offer
+          ? <button className="btn primary" disabled={busy} onClick={() => onPay(y.offer)}>Pay {money(y.offer.left_cents)} with M-Pesa</button>
+          : <button className="btn primary" disabled={busy} onClick={start}>Pay a year ahead</button>)
+          : <span className="muted small">The director can choose this.</span>}
+      </div>
+    </Card>
+  );
+}
+
+function PayElimuBora({ owed, invoice, phone: mine, onClose, onDone }: { owed: number; invoice?: number; phone: string; onClose: () => void; onDone: () => void }) {
   const [amount] = useState(owed); // the balance behind the dialog drops to 0 once paid
   const [phone, setPhone] = useState(mine);
   const [req, setReq] = useState<Json | null>(null);
@@ -381,7 +411,7 @@ function PayElimuBora({ owed, phone: mine, onClose, onDone }: { owed: number; ph
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, req]);
-  const send = () => run(async () => { setStatus(null); setReq(await api("/subscription/pay", { body: { phone } })); });
+  const send = () => run(async () => { setStatus(null); setReq(await api("/subscription/pay", { body: invoice ? { phone, invoice_id: invoice } : { phone } })); });
   const simulate = (ok: boolean) => run(async () => {
     const s = await api(`/subscription/pay/${req!.checkout_request_id}/simulate?success=${ok}`, { method: "POST" });
     setStatus(s);
