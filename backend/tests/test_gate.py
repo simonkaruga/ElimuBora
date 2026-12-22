@@ -143,3 +143,24 @@ def test_parents_see_which_stop_the_bus_is_near():
     assert n["stop"] == "Donholm" and n["stops_away"] == 1 and 2 < n["km_to_yours"] < 4
     assert [s["here"] for s in n["stops"]] == [False, True, False, False]
     assert bus.near(type("E", (), {"stops": [S(1, "x", None, None)]}), None, -1.29, 36.88) is None
+
+
+def test_an_open_scanner_heard_from_a_new_address_is_logged(school, client):
+    from app.models import AuditLog, GateDevice
+    sn = serial()
+    d = school.post("/api/gate/devices", {"name": "Side gate", "kind": "zkteco", "serial_no": sn})
+    assert client.get(f"/iclock/cdata?SN={sn}").status_code == 200
+    assert client.get(f"/iclock/cdata?SN={sn}").status_code == 200  # same address: nothing to note
+    with SessionLocal() as db:
+        db.get(GateDevice, d["id"]).last_ip = "10.9.9.9"
+        db.commit()
+    assert client.get(f"/iclock/cdata?SN={sn}").status_code == 200
+    with SessionLocal() as db:
+        logs = db.scalars(select(AuditLog).where(AuditLog.action == "gate.device_new_address",
+                                                 AuditLog.entity_id == d["id"])).all()
+    assert len(logs) == 1 and logs[0].data == {"before": "10.9.9.9", "now": "testclient"}
+    # locked to the address it uses now, as the button on the gate page does
+    seen = next(x for x in school.get("/api/gate/devices") if x["id"] == d["id"])
+    school.put(f"/api/gate/devices/{d['id']}", {**{k: seen[k] for k in ("name", "kind", "serial_no", "direction",
+                                                                        "is_active")}, "allowed_ip": "10.1.1.1"})
+    assert client.get(f"/iclock/cdata?SN={sn}").status_code == 403

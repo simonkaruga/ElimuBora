@@ -38,7 +38,7 @@ Requires Python 3.12, Node 20+ and a local PostgreSQL.
 createdb elimubora
 cd backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-cp .env.example .env                       # optional: defaults work for local dev
+cp .env.example .env                       # debug mode and dev settings: without it the API refuses to start
 .venv/bin/python -m app.seed_demo          # optional demo school
 .venv/bin/uvicorn app.main:app --reload --port 8000   # applies migrations on start
 .venv/bin/python -m app.worker             # background jobs (or set ELIMU_EMBEDDED_WORKER=true)

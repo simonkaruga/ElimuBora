@@ -209,7 +209,15 @@ function Devices() {
           <thead><tr><th>Name</th><th>Kind</th><th>In / out</th><th>Last heard from</th><th></th></tr></thead>
           <tbody>{data.map((d: Json) => (
             <tr key={d.id}>
-              <td><strong>{d.name}</strong>{d.serial_no && <div className="muted small">Serial {d.serial_no}</div>}</td>
+              <td><strong>{d.name}</strong>{d.serial_no && <div className="muted small">Serial {d.serial_no}</div>}
+                {d.kind === "zkteco" && !d.allowed_ip && (
+                  <div className="small" style={{ marginTop: 4 }}>
+                    <Badge tone="amber">open to any address</Badge> Anyone who copies the serial number could send false scans.{" "}
+                    {d.last_ip
+                      ? <button className="btn sm" disabled={busy} onClick={() => confirm(`Accept scans for ${d.name} only from ${d.last_ip}? If the school's internet address changes, the scanner stops until you edit this.`) && run(async () => { await api(`/gate/devices/${d.id}`, { method: "PUT", body: { name: d.name, kind: d.kind, serial_no: d.serial_no, direction: d.direction, allowed_ip: d.last_ip, is_active: d.is_active } }); reload(); }, "Scanner locked to its address")}>Accept only {d.last_ip}</button>
+                      : <span className="muted">Once it has sent its first scan you can lock it to the school's address.</span>}
+                  </div>)}
+              </td>
               <td>{d.kind === "zkteco" ? "Fingerprint / face (ZKTeco)" : "Card reader / other system"}</td>
               <td>{d.direction === "auto" ? "In or out" : `Only ${d.direction}`}</td>
               <td>{!d.is_active ? <Badge tone="red">off</Badge> : d.last_seen_at ? <>{new Date(d.last_seen_at).toLocaleString("en-KE")}</> : <Badge tone="amber">not yet</Badge>}</td>

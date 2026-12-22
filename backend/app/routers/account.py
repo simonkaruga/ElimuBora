@@ -1,4 +1,5 @@
 """The signed-in person's own security: two-step sign-in, password change and reset, school-wide MFA rule."""
+import hmac
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,7 +22,17 @@ MIN_PASSWORD = 8
 
 
 def _check_mfa_code(db: Session, user_id: int, code: str) -> bool:
-    """An authenticator code or an unused recovery code. Recovery codes are used up."""
+    """An authenticator code or an unused recovery code. Recovery codes are used up. Wrong codes count per
+    account per day wherever they are entered (sign-in, password reset, the partner portal), raising 429."""
+    day_key = f"mfa-day:{user_id}"
+    throttle.check(day_key)
+    if not _mfa_code_ok(db, user_id, code):
+        throttle.fail_code(day_key)
+        return False
+    return True
+
+
+def _mfa_code_ok(db: Session, user_id: int, code: str) -> bool:
     mfa = db.scalar(select(UserMfa).where(UserMfa.user_id == user_id, UserMfa.enabled_at.is_not(None))
                     .with_for_update())
     if mfa is None:
@@ -287,14 +298,17 @@ class ResetIn(BaseModel):
 def reset_password(body: ResetIn, db: Session = Depends(get_db)):
     phone = normalize_phone(body.phone)
     key = _reset_key(phone or "")
+    day_key = f"reset-day:{phone}"  # five wrong tries per code, and no more than a few codes' worth a day
+    throttle.check(day_key)
     otp = db.scalar(select(OtpCode).where(OtpCode.phone == key, OtpCode.used.is_(False)).order_by(OtpCode.id.desc()))
     if otp is None or otp.expires_at < now():
         raise HTTPException(400, "Code expired. Request a new one.")
     if otp.attempts >= 5:
         raise HTTPException(429, "Too many wrong attempts. Request a new code.")
-    if otp.code_hash != hash_otp(key, body.code.strip()):
+    if not hmac.compare_digest(otp.code_hash, hash_otp(key, body.code.strip())):
         otp.attempts += 1
         db.commit()
+        throttle.fail_code(day_key)
         raise HTTPException(400, "Wrong code")
     user = db.scalar(select(User).where(User.phone == phone, User.is_active))
     if user is None:

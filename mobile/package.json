@@ -27,5 +27,13 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "simple-plist": {
+      "plist": "^5.2.2"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.21"
+    }
+  }
 }

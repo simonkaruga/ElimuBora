@@ -1,3 +1,4 @@
+import hmac
 import re
 from datetime import timedelta
 
@@ -170,15 +171,29 @@ class LoginIn(BaseModel):
     password: str
 
 
+LOGIN_FAILS_PER_ADDRESS = 60  # in 15 minutes: far more than a school's staff mistyping, far fewer than a script
+_DUMMY_HASH = hash_password("not-a-real-password-elimubora")
+
+
+def _dummy_check(password: str) -> bool:
+    verify_password(password, _DUMMY_HASH)
+    return False
+
+
 @router.post("/login")
-def login(body: LoginIn, db: Session = Depends(get_db)):
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ident = body.identifier.strip().lower()
     phone = normalize_phone(ident)
     key = f"login:{phone or ident}"
+    ip_key = f"login-ip:{request.client.host if request.client else '-'}"
     throttle.check(key)
+    throttle.check(ip_key)
     user = db.scalar(select(User).where(User.phone == phone) if phone else select(User).where(User.email == ident))
-    if user is None or not user.is_active or not verify_password(body.password, user.password_hash):
+    # a password is checked even for an unknown account, so the time taken does not tell who has one
+    ok = verify_password(body.password, user.password_hash if user else None) or (user is None and _dummy_check(body.password))
+    if user is None or not user.is_active or not ok:
         throttle.fail(key)
+        throttle.fail(ip_key, LOGIN_FAILS_PER_ADDRESS)  # one address trying many accounts (a whole school shares one)
         raise HTTPException(401, "Wrong phone/email or password")
     throttle.clear(key)
     return _password_session(db, user)
@@ -225,16 +240,20 @@ class OtpVerifyIn(BaseModel):
 @router.post("/otp/verify")
 def otp_verify(body: OtpVerifyIn, db: Session = Depends(get_db)):
     phone = normalize_phone(body.phone)
+    day_key = f"otp-day:{phone}"  # five wrong tries per code, and no more than a few codes' worth a day
+    throttle.check(day_key)
     otp = db.scalar(select(OtpCode).where(OtpCode.phone == phone, OtpCode.used.is_(False))
                     .order_by(OtpCode.id.desc()))
     if otp is None or otp.expires_at < now():
         raise HTTPException(400, "Code expired. Request a new one.")
     if otp.attempts >= 5:
         raise HTTPException(429, "Too many wrong attempts. Request a new code.")
-    if otp.code_hash != hash_otp(phone, body.code.strip()):
+    if not hmac.compare_digest(otp.code_hash, hash_otp(phone, body.code.strip())):
         otp.attempts += 1
         db.commit()
+        throttle.fail_code(day_key)
         raise HTTPException(400, "Wrong code")
+    throttle.clear(day_key)
     otp.used = True
     user = db.scalar(select(User).where(User.phone == phone))
     guardians = db.scalars(select(Guardian).where(Guardian.phone == phone)).all()
