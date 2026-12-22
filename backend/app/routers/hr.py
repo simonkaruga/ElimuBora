@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..deps import ADMIN, FINANCE, STAFF, Ctx, require
 from ..config import get_settings
-from ..models import (LeaveRequest, LeaveType, PayrollRun, Payslip, SalaryPayout, StaffPayItem, StaffProfile,
+from ..models import (LeaveRequest, LeaveType, Membership, PayrollRun, Payslip, SalaryPayout, StaffPayItem, StaffProfile,
                       User)
 from ..services import ledger, payouts, payroll
 from ..util import audit, normalize_phone, now
@@ -99,12 +99,18 @@ def list_staff(include_inactive: bool = False, ctx: Ctx = Depends(require(*STAFF
     return out
 
 
+def _check_user(ctx: Ctx, user_id: int) -> None:
+    """A staff record links only to someone who works in this school, never to any account on ElimuBora."""
+    if ctx.db.scalar(select(Membership.id).where(Membership.user_id == user_id, Membership.tenant_id == ctx.tenant_id,
+                                                 Membership.role.in_(STAFF), Membership.is_active)) is None:
+        raise HTTPException(404, "User not found")
+
+
 @router.post("/staff")
 def create_staff(body: StaffIn, ctx: Ctx = Depends(require(*FINANCE))):
     data = _clean(body.model_dump())
     if data.get("user_id"):
-        if ctx.db.get(User, data["user_id"]) is None:
-            raise HTTPException(404, "User not found")
+        _check_user(ctx, data["user_id"])
     elif data.get("phone"):
         u = ctx.db.scalar(select(User).where(User.phone == data["phone"]))
         data["user_id"] = u.id if u else None
@@ -129,6 +135,8 @@ def get_staff(staff_id: int, ctx: Ctx = Depends(require(*FINANCE))):
 def update_staff(staff_id: int, body: StaffPatch, ctx: Ctx = Depends(require(*FINANCE))):
     s = ctx.get(StaffProfile, staff_id)
     data = _clean(body.model_dump(exclude_unset=True))
+    if data.get("user_id"):
+        _check_user(ctx, data["user_id"])
     before = {k: getattr(s, k) for k in data}
     for k, v in data.items():
         setattr(s, k, v)

@@ -48,6 +48,10 @@ def _open(db: Session, d: GateDevice, ip: str) -> Tenant:
     if "operations" not in st["features"] or st["read_only"]:
         raise HTTPException(402, "Scanners need the Complete plan, paid up")
     set_tenant(db, t.id)
+    if not d.allowed_ip and d.last_ip and d.last_ip != ip[:45]:
+        # a scanner open to any address heard from a new one: the school's line changed, or someone copied the
+        # serial number. Kept in the audit log, so the office can see it and lock the scanner to its address.
+        audit(db, t.id, None, "gate.device_new_address", "gate_device", d.id, before=d.last_ip, now=ip[:45])
     d.last_seen_at, d.last_ip = now(), ip[:45]
     return t
 

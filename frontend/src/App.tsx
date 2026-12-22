@@ -104,6 +104,8 @@ function Shell() {
     const locked = !!me?.security?.mfa_required && me.security.signed_in_with !== "mfa";
     if (can(me, ...FINANCE) && has(me, "fees") && !locked) api("/finance/unmatched").then((r) => setUnmatched(r.length)).catch(() => undefined);
   }, [me, loc.pathname]);
+  // "remind me next week" for the two-step sign-in note below (kept per person, on this device)
+  const [mfaLater, setMfaLater] = useState(() => Number(localStorage.getItem(`eb_mfa_later_${me?.user.id}`) || 0) > Date.now());
   if (!me) return null;
   const groups: [string, NavItem[]][] = [
     ["", [{ to: "/", label: "Dashboard" }]],
@@ -166,6 +168,10 @@ function Shell() {
   const under = (to: string) => loc.pathname === to || loc.pathname.startsWith(`${to}/`);
   const here = loc.pathname.startsWith("/receipts/") ? "fees" : groups.flatMap(([, items]) => items).find((i) => i.to !== "/" && under(i.to))?.feature;
   const others = me.memberships.filter((m) => m.membership_id !== me.active.membership_id);
+  // the people who move money: a stolen password alone should not be enough. A reminder until they turn it on
+  // (or put it off for a week); a school can also make it compulsory under My account.
+  const laterKey = `eb_mfa_later_${me.user.id}`;
+  const askMfa = can(me, ...FINANCE) && !me.support && !locked && !me.security?.mfa_enabled && !mfaLater && !under("/account");
 
   // long unpaid: staff other than the director are shut out until the school pays (the director can still pay)
   if (billing?.staff_blocked && me.active.role !== "director" && !me.support) {
@@ -264,6 +270,13 @@ function Shell() {
             <span>{notice}</span>
             {money && <Link className={billing?.read_only || billing?.status === "past_due" ? "btn sm primary" : undefined} to="/setup?tab=subscription">
               {billing?.read_only || billing?.status === "past_due" ? "Pay now" : "Plan & billing"}</Link>}
+          </div>
+        )}
+        {askMfa && (
+          <div className="billing-bar warn">
+            <span>Protect the school's money: turn on two-step sign-in, so a stolen or guessed password is not enough to get into your account.</span>
+            <Link className="btn sm primary" to="/account">Turn it on</Link>
+            <button className="btn sm ghost" onClick={() => { localStorage.setItem(laterKey, String(Date.now() + 7 * 86400000)); setMfaLater(true); }}>Remind me next week</button>
           </div>
         )}
         {me.support && <SupportBanner until={me.support.ends_at} reason={me.support.reason} />}

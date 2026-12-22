@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     embedded_worker: bool = False
     secret_key: str = "dev-secret-change-me-before-going-live-0000"
     # In debug mode OTP codes are returned in the API response so you can log in without an SMS gateway.
-    debug: bool = True
+    # Off unless asked for (dev.sh, .env.example and the tests turn it on), so a server set up by hand is never
+    # left handing out sign-in codes.
+    debug: bool = False
     release: str = ""  # the version that is running (a git commit), shown with errors
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
