@@ -31,6 +31,8 @@ answer=$(curl -fsS -H 'content-type: application/json' "$URL/api/auth/signup" \
   -d "{\"school_name\":\"Smoke Test\",\"full_name\":\"Smoke Test\",\"phone\":\"$phone\",\"password\":\"smoke-$RANDOM-$RANDOM\"}") || die "sign-up"
 has '"token"' "$answer" || die "sign-up"
 ok "a school can sign up"
+# the backup service makes one as soon as it starts: let that finish before asking for another
+wait_for "the first backup has finished" docker compose exec -T backup flock -n /backups/.lock true
 docker compose exec -T backup backup now || die "backup"
 ok "a backup was made and restored"
 wait_for "the worker and the backups are healthy" curl -fsS "$URL/api/health/all"
